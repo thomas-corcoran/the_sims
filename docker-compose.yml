@@ -1,0 +1,10 @@
+services:
+  app:
+    build: .
+    ports:
+      - "4173:4173"
+    volumes:
+      - ./src:/app/src
+      - ./index.html:/app/index.html
+      - ./vite.config.ts:/app/vite.config.ts
+      - ./tsconfig.json:/app/tsconfig.json

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Agent Sims</title>
+  </head>
+  <body>
+    <div id="app-shell" class="app-shell">
+      <header class="topbar">
+        <div>
+          <h1>Agent Sims</h1>
+          <p class="subtitle">Phaser renderer + deterministic AI simulation core</p>
+        </div>
+        <div class="controls">
+          <button id="pause-btn" class="btn">Pause</button>
+          <button id="reset-btn" class="btn">Reset</button>
+          <button id="fullscreen-btn" class="btn">Fullscreen (F)</button>
+          <div class="speed-group">
+            <button class="btn speed-btn active" data-speed="1">1x</button>
+            <button class="btn speed-btn" data-speed="2">2x</button>
+            <button class="btn speed-btn" data-speed="4">4x</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="content">
+        <section class="world-wrap">
+          <div id="phaser-root" class="phaser-root"></div>
+          <div id="start-overlay" class="overlay">
+            <div class="overlay-card">
+              <h2>Autonomous Household Simulation</h2>
+              <p>
+                Each Sim is an independent AI agent with utility scoring, routing, social targeting, and
+                continuous replanning.
+              </p>
+              <ul>
+                <li>Click any Sim to inspect needs and active thought.</li>
+                <li>Space toggles pause.</li>
+                <li>1/2/3 set speed (1x/2x/4x).</li>
+                <li>F toggles fullscreen.</li>
+              </ul>
+              <button id="start-btn" class="btn primary">Start Simulation</button>
+            </div>
+          </div>
+        </section>
+
+        <aside class="panel">
+          <section class="panel-section">
+            <h3>World</h3>
+            <p><strong>Mode:</strong> <span id="world-mode">menu</span></p>
+            <p><strong>Sim Time:</strong> <span id="sim-time">Day 1 00:00</span></p>
+            <p><strong>Population:</strong> <span id="sim-count">0</span></p>
+            <p><strong>Speed:</strong> <span id="sim-speed">1x</span></p>
+          </section>
+
+          <section class="panel-section">
+            <h3>Selected Sim</h3>
+            <div id="selected-sim">Click a Sim to inspect its state.</div>
+          </section>
+
+          <section class="panel-section">
+            <h3>Event Log</h3>
+            <ul id="event-log" class="event-log"></ul>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
