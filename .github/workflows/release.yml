@@ -1,0 +1,51 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate changelog from commits
+        id: notes
+        run: |
+          PREV_TAG=$(git tag --sort=-v:refname | sed -n '2p')
+          if [ -z "$PREV_TAG" ]; then
+            RANGE=""
+            echo "No previous tag found; using full history."
+          else
+            RANGE="$PREV_TAG..${GITHUB_REF_NAME}"
+          fi
+
+          {
+            echo "## What's Changed"
+            echo
+            if [ -z "$RANGE" ]; then
+              git log --pretty=format:'- %s (%h)'
+            else
+              git log "$RANGE" --pretty=format:'- %s (%h)'
+            fi
+            echo
+            echo
+            echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG:-initial}...${GITHUB_REF_NAME}"
+          } > RELEASE_NOTES.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
+          draft: false
+          prerelease: false
