@@ -134,7 +134,7 @@ export interface SimAgent extends Point {
   traitId: string;
   needs: SimNeeds;
   mood: string;
-  moodBoost: number; // temporary mood modifier from events (-30 to +30), decays over time
+  moodBoost?: number; // temporary mood modifier from events (-30 to +30), decays over time
   profile?: SimProfile;
   brain: BrainState;
 }

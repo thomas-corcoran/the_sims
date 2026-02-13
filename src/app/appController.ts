@@ -77,7 +77,7 @@ export class AppController {
     });
     this.conversationSystem.setMoodBooster((simId: string, boost: number) => {
       const sim = this.engine.getState().sims.find((s) => s.id === simId);
-      if (sim) sim.moodBoost = Math.max(-30, Math.min(30, sim.moodBoost + boost));
+      if (sim) sim.moodBoost = Math.max(-30, Math.min(30, (sim.moodBoost ?? 0) + boost));
     });
     this.conversationSystem.setRelationshipAdjuster((simAId, simBId, delta, reason) =>
       this.engine.adjustRelationship(simAId, simBId, delta, reason)
@@ -143,7 +143,6 @@ export class AppController {
     const closeBtn = document.getElementById("chat-close");
     const form = document.getElementById("chat-form") as HTMLFormElement | null;
     const input = document.getElementById("chat-input") as HTMLInputElement | null;
-    const messagesEl = document.getElementById("chat-messages");
     const simNameEl = document.getElementById("chat-sim-name");
 
     // Open chat when clicking 💬 button (delegated)
@@ -412,6 +411,7 @@ export class AppController {
 
     const simPrompt = document.getElementById("sim-creator-prompt") as HTMLTextAreaElement | null;
     const simGenerate = document.getElementById("sim-creator-generate");
+    const simRemix = document.getElementById("sim-creator-remix");
     const simStatus = document.getElementById("sim-creator-status");
 
     const envPrompt = document.getElementById("env-creator-prompt") as HTMLTextAreaElement | null;
@@ -473,6 +473,30 @@ export class AppController {
       }
     });
 
+    const clampNum = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+
+    simRemix?.addEventListener("click", async () => {
+      const prompt = simPrompt?.value.trim();
+      const selected = this.engine.getState().sims.find((s) => s.id === this.engine.getState().selectedSimId);
+      if (!prompt || !selected) return;
+      if (simStatus) simStatus.textContent = `Remixing ${selected.name}...`;
+      try {
+        const result = await this.creator.createSim(`Remix existing sim ${selected.name}. Keep identity but evolve details.\n\n` + prompt, {
+          existingNames: this.engine.getState().sims.map((s) => s.name),
+        });
+        this.engine.patchSim(selected.id, {
+          name: result.name || selected.name,
+          traitId: result.traitId && ["foodie","neat","loner","socialite","active","nightowl"].includes(result.traitId) ? result.traitId : selected.traitId,
+          color: result.color || selected.color,
+          profile: { ...selected.profile, ...result.profile },
+        });
+        this.worldScene.refreshSimViews();
+        if (simStatus) simStatus.textContent = `✅ Remixed ${result.name || selected.name}`;
+      } catch (error) {
+        if (simStatus) simStatus.textContent = `❌ ${(error as Error).message}`;
+      }
+    });
+
     envGenerate?.addEventListener("click", async () => {
       const prompt = envPrompt?.value.trim();
       if (!prompt) return;
@@ -492,9 +516,9 @@ export class AppController {
         id: obj.id ?? `obj-${Date.now()}-${i}`,
         type: obj.type ?? "custom",
         label: obj.label ?? "Object",
-        x: obj.x ?? 600,
-        y: obj.y ?? 380,
-        radius: obj.radius ?? 24,
+        x: clampNum(obj.x ?? 600, 24, WORLD_WIDTH - 24),
+        y: clampNum(obj.y ?? 380, 24, WORLD_HEIGHT - 24),
+        radius: clampNum(obj.radius ?? 24, 12, 48),
         color: obj.color ?? "#999999",
         description: obj.description,
         effects: obj.effects,
@@ -508,14 +532,20 @@ export class AppController {
 
     envApplyFull?.addEventListener("click", () => {
       if (!this.pendingEnvironment) return;
-      const rooms = this.pendingEnvironment.rooms;
+      const rooms = this.pendingEnvironment.rooms.map((r) => ({
+        ...r,
+        x: clampNum(r.x, 0, WORLD_WIDTH - 80),
+        y: clampNum(r.y, 0, WORLD_HEIGHT - 80),
+        w: clampNum(r.w, 80, WORLD_WIDTH),
+        h: clampNum(r.h, 80, WORLD_HEIGHT),
+      }));
       const objects: WorldObject[] = this.pendingEnvironment.objects.map((obj, i) => ({
         id: obj.id ?? `obj-${Date.now()}-${i}`,
         type: obj.type ?? "custom",
         label: obj.label ?? "Object",
-        x: obj.x ?? 600,
-        y: obj.y ?? 380,
-        radius: obj.radius ?? 24,
+        x: clampNum(obj.x ?? 600, 24, WORLD_WIDTH - 24),
+        y: clampNum(obj.y ?? 380, 24, WORLD_HEIGHT - 24),
+        radius: clampNum(obj.radius ?? 24, 12, 48),
         color: obj.color ?? "#999999",
         description: obj.description,
         effects: obj.effects,

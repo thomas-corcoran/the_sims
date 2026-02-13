@@ -40,8 +40,6 @@ export class DashboardController {
 
   private readonly selectedSim = this.requireElement<HTMLDivElement>("selected-sim");
 
-  private readonly eventLog = this.requireElement<HTMLUListElement>("event-log");
-
   private readonly portraits = this.optionalElement<HTMLDivElement>("hud-portraits");
 
   private readonly notifStack = this.optionalElement<HTMLDivElement>("notifications");
@@ -278,6 +276,9 @@ export class DashboardController {
           <button class="chat-btn-big" data-sim-id="${sim.id}" data-sim-name="${sim.name}">💬 Chat</button>
         </div>
         ${profileHtml}
+        ${relationshipHtml}
+        ${whyHtml}
+        ${memoryHtml}
         ${convoHtml}
       </div>
     `;

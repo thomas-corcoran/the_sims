@@ -156,6 +156,16 @@ export class SimulationEngine {
     this.addEvent(`🧬 New sim moved in: ${sim.name}`);
   }
 
+  patchSim(simId: string, patch: Partial<SimAgent>): void {
+    const sim = this.state.sims.find((s) => s.id === simId);
+    if (!sim) return;
+    const nextProfile = patch.profile ? { ...(sim.profile ?? {}), ...patch.profile } : sim.profile;
+    Object.assign(sim, patch);
+    if (nextProfile) sim.profile = nextProfile;
+    sim.moodBoost ??= 0;
+    this.addEvent(`🧬 Updated sim: ${sim.name}`);
+  }
+
   getRelationship(simAId: string, simBId: string): number {
     return getRelationshipValue(this.state.relationships, simAId, simBId);
   }
@@ -430,6 +440,7 @@ export class SimulationEngine {
   }
 
   private updateSim(sim: SimAgent, dtSeconds: number): void {
+    sim.moodBoost ??= 0;
     this.decayNeeds(sim, dtSeconds);
     if (!sim.brain.task || sim.brain.rethinkMs <= 0 || this.shouldInterruptForEmergency(sim)) {
       const health = this.aiHealthGetter?.();
@@ -488,14 +499,15 @@ export class SimulationEngine {
 
   private evaluateMood(sim: SimAgent, dtSeconds: number): string {
     // Decay mood boost toward zero
-    if (sim.moodBoost > 0) sim.moodBoost = Math.max(0, sim.moodBoost - dtSeconds * 0.5);
-    else if (sim.moodBoost < 0) sim.moodBoost = Math.min(0, sim.moodBoost + dtSeconds * 0.5);
+    const boost = sim.moodBoost ?? 0;
+    if (boost > 0) sim.moodBoost = Math.max(0, boost - dtSeconds * 0.5);
+    else if (boost < 0) sim.moodBoost = Math.min(0, boost + dtSeconds * 0.5);
 
     const values = NEEDS.map((need) => sim.needs[need]);
     const average = values.reduce((sum, value) => sum + value, 0) / values.length;
     const lowest = Math.min(...values);
     // Combine needs average with mood boost (boost can swing ±30)
-    const effective = Math.max(0, Math.min(100, average + sim.moodBoost));
+    const effective = Math.max(0, Math.min(100, average + (sim.moodBoost ?? 0)));
 
     if (lowest < 10) return "awful";
     if (lowest < 24 || effective < 25) return "bad";

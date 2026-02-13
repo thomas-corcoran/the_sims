@@ -2,7 +2,6 @@ import Phaser from "phaser";
 import { NEED_CONFIG } from "../sim/constants";
 import { SimulationEngine } from "../sim/simulationEngine";
 import type { SimAgent, WorldObject, RoomDefinition } from "../sim/types";
-import { formatSimClock } from "../sim/utils";
 import { drawFurniture } from "./furniture";
 import type { ConversationSystem } from "../ai/conversation";
 
