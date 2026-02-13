@@ -7,97 +7,154 @@
   </head>
   <body>
     <div id="app-shell" class="app-shell">
-      <header class="topbar">
-        <div>
-          <h1>Agent Sims</h1>
-          <p class="subtitle">Phaser renderer + deterministic AI simulation core</p>
-        </div>
-        <div class="controls">
-          <button id="pause-btn" class="btn">Pause</button>
-          <button id="reset-btn" class="btn">Reset</button>
-          <button id="fullscreen-btn" class="btn">Fullscreen (F)</button>
-          <div class="speed-group">
-            <button class="btn speed-btn active" data-speed="1">1x</button>
-            <button class="btn speed-btn" data-speed="2">2x</button>
-            <button class="btn speed-btn" data-speed="4">4x</button>
+      <!-- Game fills the viewport -->
+      <main class="game-viewport">
+        <div id="phaser-root" class="phaser-root"></div>
+
+        <!-- Start overlay -->
+        <div id="start-overlay" class="overlay">
+          <div class="overlay-card">
+            <h2>Agent Sims</h2>
+            <p>Every sim is an autonomous AI agent with needs, personality, memory, and social dynamics.</p>
+            <ul>
+              <li>Click any Sim to inspect them.</li>
+              <li>Space toggles pause · 1/2/3 set speed · F fullscreen</li>
+            </ul>
+            <button id="start-btn" class="btn primary">Start Simulation</button>
           </div>
         </div>
-      </header>
 
-      <main class="content">
-        <section class="world-wrap">
-          <div id="phaser-root" class="phaser-root"></div>
-          <div id="start-overlay" class="overlay">
-            <div class="overlay-card">
-              <h2>Autonomous Household Simulation</h2>
-              <p>
-                Each Sim is an independent AI agent with utility scoring, routing, social targeting, and
-                continuous replanning.
-              </p>
-              <ul>
-                <li>Click any Sim to inspect needs and active thought.</li>
-                <li>Space toggles pause.</li>
-                <li>1/2/3 set speed (1x/2x/4x).</li>
-                <li>F toggles fullscreen.</li>
-              </ul>
-              <button id="start-btn" class="btn primary">Start Simulation</button>
+        <!-- Top-right: floating notifications -->
+        <div id="notifications" class="notif-stack"></div>
+
+        <!-- Top-right: utility buttons -->
+        <div class="hud-top-right">
+          <button id="sim-creator-open" class="hud-btn" title="Create Sim">🧬</button>
+          <button id="world-creator-open" class="hud-btn" title="Create Environment">🌍</button>
+          <button id="reset-btn" class="hud-btn" title="Reset">↺</button>
+          <button id="fullscreen-btn" class="hud-btn" title="Fullscreen">⛶</button>
+          <button id="settings-toggle" class="hud-btn" title="Settings">⚙</button>
+        </div>
+
+        <!-- Hidden compat elements -->
+        <span id="world-mode" style="display:none">menu</span>
+        <span id="sim-count" style="display:none">0</span>
+        <span id="sim-speed" style="display:none">1x</span>
+      </main>
+
+      <!-- Bottom HUD Bar — Sims 4 style -->
+      <footer class="hud-bottom">
+        <!-- Sim portraits (all household sims) -->
+        <div class="hud-portraits" id="hud-portraits"></div>
+
+        <!-- Selected sim: needs + thought -->
+        <div class="hud-center" id="hud-center">
+          <div id="selected-sim" class="hud-selected">
+            <p class="hud-sim-empty">Click a sim</p>
+          </div>
+        </div>
+
+        <!-- Time + speed controls -->
+        <div class="hud-time-controls">
+          <div class="hud-clock" id="sim-time">Day 1 00:00</div>
+          <div class="hud-speed-row">
+            <button id="pause-btn" class="hud-btn hud-btn-sm">❚❚</button>
+            <div class="speed-group">
+              <button class="hud-btn hud-btn-sm speed-btn active" data-speed="1">▶</button>
+              <button class="hud-btn hud-btn-sm speed-btn" data-speed="2">▶▶</button>
+              <button class="hud-btn hud-btn-sm speed-btn" data-speed="4">▶▶▶</button>
             </div>
           </div>
-        </section>
+        </div>
+      </footer>
 
-        <aside class="panel">
-          <section class="panel-section world-section">
-            <h3>World</h3>
-            <div class="world-stats">
-              <div class="stat-row"><span>Mode</span><strong id="world-mode">menu</strong></div>
-              <div class="stat-row"><span>Sim Time</span><strong id="sim-time">Day 1 00:00</strong></div>
-              <div class="stat-row"><span>Population</span><strong id="sim-count">0</strong></div>
-              <div class="stat-row"><span>Speed</span><strong id="sim-speed">1x</strong></div>
-            </div>
+      <!-- Event log (hidden, for controller compat — events go to notifications) -->
+      <ul id="event-log" style="display:none"></ul>
+
+      <!-- Object context menu -->
+      <div id="object-menu" class="object-menu hidden">
+        <div class="object-menu-header">
+          <span id="object-menu-name">Object</span>
+          <button id="object-menu-close" class="hud-btn hud-btn-sm">✕</button>
+        </div>
+        <div class="object-menu-actions">
+          <button id="object-move-btn" class="object-action-btn">🔀 Move</button>
+          <button id="object-edit-btn" class="object-action-btn">✏️ Edit</button>
+          <button id="object-delete-btn" class="object-action-btn object-action-danger">🗑️ Delete</button>
+        </div>
+        <div id="object-edit-panel" class="object-edit-panel hidden">
+          <textarea id="object-edit-input" class="object-edit-input" rows="2" placeholder="Describe what you want to change..."></textarea>
+          <button id="object-edit-submit" class="object-edit-submit">Generate ✨</button>
+          <div id="object-edit-status" class="object-edit-status"></div>
+        </div>
+      </div>
+
+      <!-- New object button -->
+      <button id="add-object-btn" class="add-object-btn" title="Add new object">＋</button>
+
+      <!-- Chat overlay -->
+      <div id="chat-overlay" class="chat-overlay hidden">
+        <div class="chat-header">
+          <span class="chat-sim-name" id="chat-sim-name">Chat</span>
+          <button id="chat-close" class="hud-btn hud-btn-sm">✕</button>
+        </div>
+        <div class="chat-messages" id="chat-messages"></div>
+        <form class="chat-input-row" id="chat-form">
+          <input type="text" id="chat-input" class="chat-input" placeholder="Say something..." autocomplete="off" />
+          <button type="submit" class="chat-send">↵</button>
+        </form>
+      </div>
+
+      <!-- Creator Studio Modal -->
+      <div id="creator-modal" class="settings-modal hidden">
+        <div class="settings-modal-backdrop"></div>
+        <div class="settings-card creator-card">
+          <div class="settings-header">
+            <h3>Creator Studio</h3>
+            <button id="creator-close" class="btn btn-icon">✕</button>
+          </div>
+
+          <section class="panel-section">
+            <h3>Create Sim</h3>
+            <textarea id="sim-creator-prompt" class="object-edit-input" rows="3" placeholder="Describe your sim: backstory, personality, likes/dislikes, habits, physical features, voice, aspiration..."></textarea>
+            <button id="sim-creator-generate" class="object-edit-submit">Generate Sim ✨</button>
+            <div id="sim-creator-status" class="object-edit-status"></div>
           </section>
 
+          <section class="panel-section">
+            <h3>Create Environment</h3>
+            <textarea id="env-creator-prompt" class="object-edit-input" rows="3" placeholder="Describe the world vibe, room layout, and object ecosystem..."></textarea>
+            <div class="ai-row">
+              <button id="env-creator-generate" class="object-edit-submit">Generate Environment ✨</button>
+              <button id="env-creator-apply-objects" class="btn">Apply Objects Only</button>
+              <button id="env-creator-apply-full" class="btn">Apply Rooms + Objects</button>
+            </div>
+            <div id="env-creator-status" class="object-edit-status"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- Settings Modal -->
+      <div id="settings-modal" class="settings-modal hidden">
+        <div class="settings-modal-backdrop"></div>
+        <div class="settings-card">
+          <div class="settings-header">
+            <h3>Settings</h3>
+            <button id="settings-close" class="btn btn-icon">✕</button>
+          </div>
           <section class="panel-section ai-config">
-            <h3>AI Config</h3>
+            <h3>AI Engine</h3>
             <div class="ai-row">
               <button id="ai-mode-toggle" class="btn">Switch to LLM</button>
             </div>
             <div class="ai-row">
-              <label for="ai-provider">Provider:</label>
-              <select id="ai-provider" class="ai-select">
-                <option value="openai">OpenAI</option>
-                <option value="gemini">Gemini</option>
-                <option value="openrouter">OpenRouter</option>
-                <option value="local">Local (LM Studio)</option>
-              </select>
-            </div>
-            <div class="ai-row">
-              <label for="ai-model">Model:</label>
-              <select id="ai-model" class="ai-select">
-                <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-              </select>
-            </div>
-            <div class="ai-row">
-              <label for="ai-api-key">API Key:</label>
-              <input id="ai-api-key" type="password" class="ai-input" placeholder="sk-..." />
-            </div>
-            <div class="ai-row">
-              <label for="ai-think-interval-multiplier">Think interval ×:</label>
+              <label for="ai-think-interval-multiplier">Think interval ×</label>
               <input id="ai-think-interval-multiplier" type="number" class="ai-input" min="0.5" max="10" step="0.1" value="1" />
             </div>
             <div id="ai-status" class="ai-status">Mode: <strong>CLASSIC</strong></div>
           </section>
-
-          <section class="panel-section">
-            <h3>Selected Sim</h3>
-            <div id="selected-sim">Click a Sim to inspect its state.</div>
-          </section>
-
-          <section class="panel-section">
-            <h3>Event Log</h3>
-            <ul id="event-log" class="event-log"></ul>
-          </section>
-        </aside>
-      </main>
+        </div>
+      </div>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

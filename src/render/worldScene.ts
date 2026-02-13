@@ -1,46 +1,55 @@
 import Phaser from "phaser";
 import { NEED_CONFIG } from "../sim/constants";
 import { SimulationEngine } from "../sim/simulationEngine";
-import type { SimAgent, WorldObject } from "../sim/types";
+import type { SimAgent, WorldObject, RoomDefinition } from "../sim/types";
 import { formatSimClock } from "../sim/utils";
+import { drawFurniture } from "./furniture";
+import type { ConversationSystem } from "../ai/conversation";
 
 interface ObjectView {
-  circle: Phaser.GameObjects.Arc;
+  container: Phaser.GameObjects.Container;
+}
+
+interface SpeechBubble {
+  container: Phaser.GameObjects.Container;
+  bg: Phaser.GameObjects.Graphics;
+  text: Phaser.GameObjects.Text;
+  fadeTimer: number;
 }
 
 interface SimView {
   shadow: Phaser.GameObjects.Ellipse;
   selectionRing: Phaser.GameObjects.Arc;
-  torso: Phaser.GameObjects.Ellipse;
-  head: Phaser.GameObjects.Arc;
-  eyeLeft: Phaser.GameObjects.Arc;
-  eyeRight: Phaser.GameObjects.Arc;
-  nameBadge: Phaser.GameObjects.Arc;
-  nameBadgeText: Phaser.GameObjects.Text;
+  body: Phaser.GameObjects.Container;
   label: Phaser.GameObjects.Text;
+  speechBubble: SpeechBubble | null;
 }
 
 export class WorldScene extends Phaser.Scene {
   private readonly objectViews = new Map<string, ObjectView>();
-
   private readonly simViews = new Map<string, SimView>();
-
-  private hudLabel?: Phaser.GameObjects.Text;
-
+  private backgroundLayer?: Phaser.GameObjects.Container;
   private pauseBanner?: Phaser.GameObjects.Container;
-
   private thoughtBubble?: Phaser.GameObjects.Container;
+  private conversationSystem: ConversationSystem | null = null;
+  private objectLabels = new Map<string, Phaser.GameObjects.Text>();
+  /** Track last speech text per sim to avoid re-rendering */
+  private lastSpeechText = new Map<string, string>();
 
   constructor(private readonly engine: SimulationEngine) {
     super({ key: "world" });
   }
 
+  setConversationSystem(system: ConversationSystem): void {
+    this.conversationSystem = system;
+  }
+
   create(): void {
-    this.cameras.main.setBackgroundColor("#ccb28f");
-    this.drawStaticBackground();
+    this.cameras.main.setBackgroundColor("#d4c4a0");
+    this.drawBackground();
     this.createObjectViews();
     this.createSimViews();
-    this.createHud();
+    this.createOverlays();
 
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
       this.engine.selectSimAt({ x: pointer.worldX, y: pointer.worldY });
@@ -57,163 +66,218 @@ export class WorldScene extends Phaser.Scene {
 
   refreshFromState(): void {
     const state = this.engine.getState();
-    for (const object of state.objects) {
-      this.syncObjectView(object);
-    }
-    for (const sim of state.sims) {
-      this.syncSimView(sim, state.selectedSimId === sim.id);
-    }
-    this.syncHud();
-    this.syncThoughtBubble();
+    for (const object of state.objects) this.syncObjectView(object);
+    for (const sim of state.sims) this.syncSimView(sim, state.selectedSimId === sim.id);
+    this.syncOverlays();
+    this.syncSpeechBubbles(state);
   }
 
-  private drawStaticBackground(): void {
+  // ─── Background: rooms with depth ───────────────────────
+  private drawBackground(): void {
+    this.backgroundLayer?.destroy(true);
+    this.backgroundLayer = this.add.container(0, 0);
+
     const gfx = this.add.graphics();
+    this.backgroundLayer.add(gfx);
+    const { worldWidth, worldHeight } = this.engine;
 
-    gfx.fillStyle(0xefe4d1, 1);
-    gfx.fillRect(0, 0, this.engine.worldWidth, this.engine.worldHeight);
+    // Floor
+    gfx.fillStyle(0xd4c4a0, 1);
+    gfx.fillRect(0, 0, worldWidth, worldHeight);
 
-    gfx.lineStyle(1, 0x4e3f2f, 0.08);
-    for (let x = 0; x < this.engine.worldWidth; x += 48) {
-      gfx.lineBetween(x, 0, x, this.engine.worldHeight);
+    // Subtle floor planks
+    gfx.lineStyle(1, 0xc0ad86, 0.3);
+    for (let y = 0; y < worldHeight; y += 24) {
+      gfx.lineBetween(0, y, worldWidth, y);
     }
-    for (let y = 0; y < this.engine.worldHeight; y += 48) {
-      gfx.lineBetween(0, y, this.engine.worldWidth, y);
+    // Offset plank seams
+    for (let y = 0; y < worldHeight; y += 24) {
+      const offset = (y / 24) % 2 === 0 ? 0 : 60;
+      for (let x = offset; x < worldWidth; x += 120) {
+        gfx.lineBetween(x, y, x, y + 24);
+      }
     }
 
     for (const room of this.engine.getState().rooms) {
-      gfx.fillStyle(Number.parseInt(room.fill.replace("#", "0x"), 16), 1);
-      gfx.fillRoundedRect(room.x, room.y, room.w, room.h, 16);
-      gfx.lineStyle(2, 0x30281f, 0.34);
-      gfx.strokeRoundedRect(room.x, room.y, room.w, room.h, 16);
-
-      this.add
-        .text(room.x + 14, room.y + 12, room.name, {
-          fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
-          fontSize: "32px",
-          fontStyle: "700",
-          color: "#40372f",
-        })
-        .setScale(0.55)
-        .setResolution(2);
+      this.drawRoom(gfx, room);
     }
   }
 
+  private drawRoom(gfx: Phaser.GameObjects.Graphics, room: RoomDefinition): void {
+    const { x, y, w, h, name, fill } = room;
+    const fillColor = Number.parseInt(fill.replace("#", ""), 16);
+    const r = 12;
+
+    // Room shadow
+    gfx.fillStyle(0x000000, 0.08);
+    gfx.fillRoundedRect(x + 3, y + 3, w, h, r);
+
+    // Room fill
+    gfx.fillStyle(fillColor, 1);
+    gfx.fillRoundedRect(x, y, w, h, r);
+
+    // Inner highlight (top-left light)
+    gfx.lineStyle(1, 0xffffff, 0.2);
+    gfx.strokeRoundedRect(x + 1, y + 1, w - 2, h - 2, r);
+
+    // Outer border
+    gfx.lineStyle(2, 0x3a2e22, 0.25);
+    gfx.strokeRoundedRect(x, y, w, h, r);
+
+    // Wall line (thick top/left edges for "wall" feel)
+    gfx.lineStyle(4, 0x3a2e22, 0.15);
+    gfx.lineBetween(x + r, y, x + w - r, y);
+    gfx.lineBetween(x, y + r, x, y + h - r);
+
+    // Room name
+    const roomText = this.add.text(x + 14, y + 10, name, {
+      fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
+      fontSize: "13px",
+      fontStyle: "700",
+      color: "rgba(50, 40, 30, 0.45)",
+    }).setResolution(2);
+    this.backgroundLayer?.add(roomText);
+  }
+
+  // ─── Objects: stylized furniture ─────────────────────────
   private createObjectViews(): void {
     for (const object of this.engine.getState().objects) {
-      const fillColor = Number.parseInt(object.color.replace("#", "0x"), 16);
-      const circle = this.add.circle(object.x, object.y, object.radius, fillColor, 1).setStrokeStyle(2, 0x272b31, 0.5);
-      this.add
-        .text(object.x, object.y + object.radius + 13, object.label, {
-          fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
-          fontSize: "18px",
-          fontStyle: "600",
-          color: "#1d2128",
-        })
-        .setScale(0.55)
-        .setOrigin(0.5, 0)
-        .setResolution(2);
-      this.objectViews.set(object.id, { circle });
+      const container = drawFurniture(this, object.id, object.type, object.x, object.y, object.radius, object.visual);
+
+      // Label below
+      const label = this.add.text(object.x, object.y + object.radius + 12, object.label, {
+        fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
+        fontSize: "10px",
+        fontStyle: "600",
+        color: "rgba(40, 35, 28, 0.5)",
+      }).setOrigin(0.5, 0).setResolution(2);
+
+      this.objectViews.set(object.id, { container });
+      this.objectLabels.set(object.id, label);
     }
   }
 
+  /** Destroy and recreate all object views (after add/remove/edit) */
+  refreshObjectViews(): void {
+    for (const [, view] of this.objectViews) {
+      view.container.destroy();
+    }
+    for (const [, label] of this.objectLabels) {
+      label.destroy();
+    }
+    this.objectViews.clear();
+    this.objectLabels.clear();
+    this.createObjectViews();
+  }
+
+  refreshSimViews(): void {
+    for (const [, view] of this.simViews) {
+      view.shadow.destroy();
+      view.selectionRing.destroy();
+      view.body.destroy();
+      view.label.destroy();
+      view.speechBubble?.container.destroy();
+    }
+    this.simViews.clear();
+    this.createSimViews();
+  }
+
+  rebuildWorldVisuals(): void {
+    this.drawBackground();
+    this.refreshObjectViews();
+  }
+
+  // ─── Sims: little people ─────────────────────────────────
   private createSimViews(): void {
     for (const sim of this.engine.getState().sims) {
       const simColor = Number.parseInt(sim.color.replace("#", "0x"), 16);
-      const initial = sim.name.slice(0, 1).toUpperCase();
+      const r = sim.radius;
 
-      const shadow = this.add.ellipse(sim.x, sim.y + sim.radius + 6, sim.radius * 1.9, 8, 0x2a1d12, 0.26);
-      const selectionRing = this.add.circle(sim.x, sim.y, sim.radius + 5, 0xfff3d2, 0).setStrokeStyle(3, 0xfff3d2, 0);
-      const torso = this.add.ellipse(sim.x, sim.y + sim.radius * 0.18, sim.radius * 1.45, sim.radius * 1.5, simColor, 1);
-      torso.setStrokeStyle(2, 0x202831, 0.55);
-      const head = this.add.circle(sim.x, sim.y - sim.radius * 0.52, sim.radius * 0.58, 0xf7dfc4, 1);
-      head.setStrokeStyle(2, 0x202831, 0.4);
+      // Shadow
+      const shadow = this.add.ellipse(sim.x, sim.y + r + 4, r * 2, 6, 0x1a1008, 0.18);
 
-      const eyeOffset = sim.radius * 0.18;
-      const eyeLeft = this.add.circle(sim.x - eyeOffset, sim.y - sim.radius * 0.56, 1.3, 0x2a1f17, 0.8);
-      const eyeRight = this.add.circle(sim.x + eyeOffset, sim.y - sim.radius * 0.56, 1.3, 0x2a1f17, 0.8);
+      // Selection ring
+      const selectionRing = this.add.circle(sim.x, sim.y, r + 6, 0x000000, 0)
+        .setStrokeStyle(2.5, 0xef7f44, 0);
 
-      const nameBadge = this.add.circle(sim.x + sim.radius * 0.58, sim.y - sim.radius * 0.08, sim.radius * 0.34, 0x0d1824, 0.85);
-      nameBadge.setStrokeStyle(1, 0xffecd0, 0.65);
-      const nameBadgeText = this.add
-        .text(sim.x + sim.radius * 0.58, sim.y - sim.radius * 0.08, initial, {
-          fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
-          fontSize: "15px",
-          fontStyle: "700",
-          color: "#fff2dc",
-        })
-        .setScale(0.52)
-        .setOrigin(0.5, 0.5)
-        .setResolution(2);
+      // Body container
+      const body = this.add.container(sim.x, sim.y);
 
-      const label = this.add
-        .text(sim.x, sim.y - sim.radius - 12, sim.name, {
-          fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
-          fontSize: "17px",
-          fontStyle: "700",
-          color: "#1f1b18",
-        })
-        .setScale(0.55)
-        .setOrigin(0.5, 1)
-        .setResolution(2);
+      // Torso (rounded body)
+      const torso = this.add.ellipse(0, r * 0.15, r * 1.3, r * 1.4, simColor, 1)
+        .setStrokeStyle(1.5, 0x202831, 0.35);
+      body.add(torso);
 
-      this.simViews.set(sim.id, { shadow, selectionRing, torso, head, eyeLeft, eyeRight, nameBadge, nameBadgeText, label });
+      // Head
+      const head = this.add.circle(0, -r * 0.5, r * 0.52, 0xf5dbb8, 1)
+        .setStrokeStyle(1.5, 0x202831, 0.25);
+      body.add(head);
+
+      // Eyes
+      const eyeOff = r * 0.16;
+      body.add(this.add.circle(-eyeOff, -r * 0.54, 1.5, 0x2a1f17, 0.7));
+      body.add(this.add.circle(eyeOff, -r * 0.54, 1.5, 0x2a1f17, 0.7));
+
+      // Smile
+      const smile = this.add.graphics();
+      smile.lineStyle(1, 0x2a1f17, 0.3);
+      smile.beginPath();
+      smile.arc(0, -r * 0.42, r * 0.15, 0.2, Math.PI - 0.2, false);
+      smile.strokePath();
+      body.add(smile);
+
+      // Name label
+      const label = this.add.text(sim.x, sim.y - r - 10, sim.name, {
+        fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
+        fontSize: "11px",
+        fontStyle: "700",
+        color: "#2a2218",
+        backgroundColor: "rgba(255, 248, 235, 0.92)",
+        padding: { x: 5, y: 2 },
+        shadow: { offsetX: 0, offsetY: 1, color: "rgba(0,0,0,0.15)", blur: 2, fill: false, stroke: true },
+      }).setOrigin(0.5, 1).setResolution(2);
+
+      this.simViews.set(sim.id, { shadow, selectionRing, body, label, speechBubble: null });
     }
   }
 
-  private createHud(): void {
-    const hudBg = this.add
-      .rectangle(143, 40, 258, 52, 0x0d1824, 0.72)
-      .setStrokeStyle(1, 0xfef0d6, 0.42)
-      .setOrigin(0.5, 0.5);
-    hudBg.setDepth(70);
-
-    this.hudLabel = this.add
-      .text(24, 18, "", {
-        fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
-        fontSize: "20px",
-        fontStyle: "700",
-        color: "#fff3de",
-      })
-      .setScale(0.55)
-      .setResolution(2)
-      .setDepth(71);
-
-    const pauseRect = this.add.rectangle(600, 36, 240, 38, 0x0d1824, 0.72).setStrokeStyle(1, 0xfff1dc, 0.45);
-    const pauseText = this.add
-      .text(600, 36, "Paused (Space to Resume)", {
-        fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
-        fontSize: "20px",
-        fontStyle: "700",
-        color: "#fff2dd",
-      })
-      .setScale(0.55)
-      .setResolution(2)
-      .setOrigin(0.5, 0.5);
+  // ─── Overlays ──────────────────────────────────────────
+  private createOverlays(): void {
+    // Pause banner
+    const pauseRect = this.add.rectangle(this.engine.worldWidth / 2, 30, 200, 32, 0x0d1824, 0.75)
+      .setStrokeStyle(1, 0xfff1dc, 0.35);
+    const pauseText = this.add.text(this.engine.worldWidth / 2, 30, "⏸ PAUSED", {
+      fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
+      fontSize: "12px",
+      fontStyle: "700",
+      color: "#fff2dd",
+    }).setOrigin(0.5, 0.5).setResolution(2);
     this.pauseBanner = this.add.container(0, 0, [pauseRect, pauseText]).setDepth(72).setVisible(false);
 
-    const bubbleRect = this.add.rectangle(0, 0, 0, 0, 0x0d1824, 0.84).setStrokeStyle(1, 0xfff1d8, 0.42).setOrigin(0, 0);
-    const bubbleText = this.add
-      .text(0, 0, "", {
-        fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
-        fontSize: "18px",
-        fontStyle: "600",
-        color: "#fff4df",
-        wordWrap: { width: 240 },
-      })
-      .setScale(0.55)
-      .setResolution(2)
-      .setOrigin(0, 0);
+    // Thought bubble
+    const bubbleRect = this.add.rectangle(0, 0, 0, 0, 0x0d1824, 0.82)
+      .setStrokeStyle(1, 0xfff1d8, 0.3).setOrigin(0, 0);
+    const bubbleText = this.add.text(0, 0, "", {
+      fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
+      fontSize: "10px",
+      fontStyle: "600",
+      color: "#fff4df",
+      wordWrap: { width: 200 },
+    }).setOrigin(0, 0).setResolution(2);
     this.thoughtBubble = this.add.container(0, 0, [bubbleRect, bubbleText]).setDepth(73).setVisible(false);
   }
 
+  // ─── Sync methods ────────────────────────────────────────
   private syncObjectView(object: WorldObject): void {
     const view = this.objectViews.get(object.id);
     if (!view) return;
+    // Subtle scale pulse when occupied
     if (object.occupiedBy) {
-      view.circle.setStrokeStyle(3, 0x8d1b1b, 0.95);
+      view.container.setScale(1.05);
+      view.container.setAlpha(0.9);
     } else {
-      view.circle.setStrokeStyle(2, 0x272b31, 0.5);
+      view.container.setScale(1);
+      view.container.setAlpha(1);
     }
   }
 
@@ -221,62 +285,160 @@ export class WorldScene extends Phaser.Scene {
     const view = this.simViews.get(sim.id);
     if (!view) return;
 
-    const eyeOffset = sim.radius * 0.18;
-    view.shadow.setPosition(sim.x, sim.y + sim.radius + 6);
+    view.shadow.setPosition(sim.x, sim.y + sim.radius + 4);
     view.selectionRing.setPosition(sim.x, sim.y);
-    view.torso.setPosition(sim.x, sim.y + sim.radius * 0.18);
-    view.head.setPosition(sim.x, sim.y - sim.radius * 0.52);
-    view.eyeLeft.setPosition(sim.x - eyeOffset, sim.y - sim.radius * 0.56);
-    view.eyeRight.setPosition(sim.x + eyeOffset, sim.y - sim.radius * 0.56);
-    view.nameBadge.setPosition(sim.x + sim.radius * 0.58, sim.y - sim.radius * 0.08);
-    view.nameBadgeText.setPosition(sim.x + sim.radius * 0.58, sim.y - sim.radius * 0.08);
-    view.label.setPosition(sim.x, sim.y - sim.radius - 12);
+    view.body.setPosition(sim.x, sim.y);
+    view.label.setPosition(sim.x, sim.y - sim.radius - 10);
 
     if (isSelected) {
-      view.selectionRing.setStrokeStyle(3, 0xfff3d2, 1);
-      view.torso.setStrokeStyle(3, 0x181d22, 0.8);
+      view.selectionRing.setStrokeStyle(2.5, 0xef7f44, 1);
     } else {
-      view.selectionRing.setStrokeStyle(3, 0xfff3d2, 0);
-      view.torso.setStrokeStyle(2, 0x202831, 0.55);
+      view.selectionRing.setStrokeStyle(2.5, 0xef7f44, 0);
     }
   }
 
-  private syncHud(): void {
+  private syncOverlays(): void {
     const state = this.engine.getState();
-    if (this.hudLabel) {
-      this.hudLabel.setText([formatSimClock(state.simTimeMs), `Mode: ${state.mode.toUpperCase()}    Speed: ${state.speed}x`]);
-    }
     this.pauseBanner?.setVisible(state.mode === "paused");
+    this.syncThoughtBubble(state);
   }
 
-  private syncThoughtBubble(): void {
+  private syncThoughtBubble(state: ReturnType<SimulationEngine["getState"]>): void {
     const bubble = this.thoughtBubble;
-    if (!bubble) {
-      return;
-    }
-    const state = this.engine.getState();
+    if (!bubble) return;
+
     const selected = state.sims.find((sim) => sim.id === state.selectedSimId);
-    if (!selected) {
+    if (!selected || state.mode === "menu") {
       bubble.setVisible(false);
       return;
     }
 
     const rect = bubble.list[0] as Phaser.GameObjects.Rectangle;
     const text = bubble.list[1] as Phaser.GameObjects.Text;
-    const content = `${selected.name}: ${selected.brain.thought}\nMood: ${selected.mood}`;
+    const content = `💭 ${selected.brain.thought}`;
     text.setText(content);
+    text.setWordWrapWidth(200);
 
-    const width = 280;
-    const height = 54;
-    rect.width = width;
-    rect.height = height;
-    rect.setDisplaySize(width, height);
-    text.setPosition(10, 8);
+    const pad = 8;
+    const w = Math.min(240, text.width + pad * 2 + 4);
+    const h = text.height + pad * 2;
+    rect.setPosition(0, 0);
+    rect.width = w;
+    rect.height = h;
+    rect.setDisplaySize(w, h);
+    text.setPosition(pad, pad);
 
-    const bubbleX = Phaser.Math.Clamp(selected.x - width / 2, 12, this.engine.worldWidth - width - 12);
-    const bubbleY = Phaser.Math.Clamp(selected.y - 86, 10, this.engine.worldHeight - height - 12);
-    bubble.setPosition(bubbleX, bubbleY);
+    const bx = Phaser.Math.Clamp(selected.x - w / 2, 4, this.engine.worldWidth - w - 4);
+    const by = Phaser.Math.Clamp(selected.y - selected.radius - h - 8, 4, this.engine.worldHeight - h - 4);
+    bubble.setPosition(bx, by);
     bubble.setVisible(true);
+  }
+  // ─── Speech Bubbles ──────────────────────────────────────
+  private syncSpeechBubbles(state: ReturnType<SimulationEngine["getState"]>): void {
+    if (!this.conversationSystem) return;
+
+    // Collect latest speech line per sim from active conversations
+    const activeSpeech = new Map<string, string>();
+    for (const convo of this.conversationSystem.getActiveConversations()) {
+      if (convo.exchanges.length === 0) continue;
+      const last = convo.exchanges[convo.exchanges.length - 1];
+      activeSpeech.set(last.speakerId, last.text);
+      // Show partner is listening
+      const partnerId = last.speakerId === convo.simA ? convo.simB : convo.simA;
+      if (!activeSpeech.has(partnerId)) {
+        activeSpeech.set(partnerId, ""); // empty = listening indicator
+      }
+    }
+
+    for (const sim of state.sims) {
+      const view = this.simViews.get(sim.id);
+      if (!view) continue;
+
+      const speech = activeSpeech.get(sim.id);
+      const prevText = this.lastSpeechText.get(sim.id);
+
+      if (speech === undefined) {
+        // No active conversation — fade out bubble if exists
+        if (view.speechBubble) {
+          view.speechBubble.fadeTimer -= 1;
+          if (view.speechBubble.fadeTimer <= 0) {
+            view.speechBubble.container.destroy();
+            view.speechBubble = null;
+            this.lastSpeechText.delete(sim.id);
+          } else {
+            view.speechBubble.container.setAlpha(view.speechBubble.fadeTimer / 60);
+            const fbx = Phaser.Math.Clamp(sim.x, 60, this.engine.worldWidth - 60);
+            const fby = Phaser.Math.Clamp(sim.y - sim.radius - 48, 20, this.engine.worldHeight - 20);
+            view.speechBubble.container.setPosition(fbx, fby);
+          }
+        }
+        continue;
+      }
+
+      if (speech === "") {
+        // Listening — show small indicator
+        if (view.speechBubble && prevText === "") {
+          const lbx = Phaser.Math.Clamp(sim.x, 30, this.engine.worldWidth - 30);
+          const lby = Phaser.Math.Clamp(sim.y - sim.radius - 38, 16, this.engine.worldHeight - 16);
+          view.speechBubble.container.setPosition(lbx, lby);
+          continue;
+        }
+        this.showSpeechBubble(view, sim, "👂", true);
+        this.lastSpeechText.set(sim.id, "");
+        continue;
+      }
+
+      // Speaking — show speech text
+      if (prevText !== speech) {
+        this.showSpeechBubble(view, sim, speech, false);
+        this.lastSpeechText.set(sim.id, speech);
+      } else if (view.speechBubble) {
+        const sbx = Phaser.Math.Clamp(sim.x, 60, this.engine.worldWidth - 60);
+        const sby = Phaser.Math.Clamp(sim.y - sim.radius - 48, 20, this.engine.worldHeight - 20);
+        view.speechBubble.container.setPosition(sbx, sby);
+        view.speechBubble.fadeTimer = 120; // keep alive while active
+      }
+    }
+  }
+
+  private showSpeechBubble(view: SimView, sim: SimAgent, text: string, isSmall: boolean): void {
+    // Destroy old
+    if (view.speechBubble) {
+      view.speechBubble.container.destroy();
+    }
+
+    const maxWidth = isSmall ? 30 : 180;
+    const padding = isSmall ? 4 : 8;
+    const fontSize = isSmall ? "12px" : "10px";
+
+    const textObj = this.add.text(0, 0, text, {
+      fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
+      fontSize,
+      fontStyle: "600",
+      color: "#2a2218",
+      wordWrap: { width: maxWidth - padding * 2 },
+      maxLines: 2,
+    }).setOrigin(0.5, 0.5).setResolution(2);
+
+    const w = Math.min(maxWidth, textObj.width + padding * 2 + 4);
+    const h = textObj.height + padding * 2;
+
+    const bg = this.add.graphics();
+    // Bubble background
+    bg.fillStyle(0xfff8eb, 0.95);
+    bg.fillRoundedRect(-w / 2, -h / 2, w, h, 8);
+    bg.lineStyle(1.5, 0x3a2e22, 0.2);
+    bg.strokeRoundedRect(-w / 2, -h / 2, w, h, 8);
+    // Tail triangle
+    bg.fillStyle(0xfff8eb, 0.95);
+    bg.fillTriangle(-4, h / 2, 4, h / 2, 0, h / 2 + 6);
+
+    const bx = Phaser.Math.Clamp(sim.x, w / 2 + 4, this.engine.worldWidth - w / 2 - 4);
+    const by = Phaser.Math.Clamp(sim.y - sim.radius - 48, h / 2 + 4, this.engine.worldHeight - h / 2 - 4);
+    const container = this.add.container(bx, by, [bg, textObj]);
+    container.setDepth(80);
+
+    view.speechBubble = { container, bg, text: textObj, fadeTimer: 120 };
   }
 }
 

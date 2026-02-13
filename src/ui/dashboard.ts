@@ -2,9 +2,9 @@ import { NEED_CONFIG, NEEDS, TRAITS } from "../sim/constants";
 import type { AIMode, SimAgent, WorldMode, WorldState } from "../sim/types";
 import { formatSimClock } from "../sim/utils";
 import type { AIConfig } from "../ai/types";
-import { PROVIDER_PRESETS } from "../ai/types";
 import type { AIService } from "../ai/aiService";
 import type { LLMBrain } from "../ai/llmBrain";
+import type { ConversationSystem } from "../ai/conversation";
 import { getTopRelationshipsForSim } from "../sim/relationships";
 
 interface DashboardActions {
@@ -42,14 +42,16 @@ export class DashboardController {
 
   private readonly eventLog = this.requireElement<HTMLUListElement>("event-log");
 
+  private readonly portraits = this.optionalElement<HTMLDivElement>("hud-portraits");
+
+  private readonly notifStack = this.optionalElement<HTMLDivElement>("notifications");
+
+  private lastSeenEventId = "";
+  private _lastSimHTML = "";
+  private _lastPortraitsHTML = "";
+
   // AI elements
   private readonly aiModeToggle = this.optionalElement<HTMLButtonElement>("ai-mode-toggle");
-
-  private readonly aiApiKeyInput = this.optionalElement<HTMLInputElement>("ai-api-key");
-
-  private readonly aiProviderSelect = this.optionalElement<HTMLSelectElement>("ai-provider");
-
-  private readonly aiModelSelect = this.optionalElement<HTMLSelectElement>("ai-model");
 
   private readonly aiStatus = this.optionalElement<HTMLDivElement>("ai-status");
 
@@ -58,6 +60,8 @@ export class DashboardController {
   private aiService: AIService | null = null;
 
   private llmBrain: LLMBrain | null = null;
+
+  private conversationSystem: ConversationSystem | null = null;
 
   private currentAIMode: AIMode = "classic";
 
@@ -70,6 +74,15 @@ export class DashboardController {
     this.llmBrain = brain;
   }
 
+  setConversationSystem(system: ConversationSystem): void {
+    this.conversationSystem = system;
+  }
+
+  setAIMode(mode: AIMode): void {
+    this.currentAIMode = mode;
+    this.updateModeToggleLabel();
+  }
+
   bind(actions: DashboardActions): void {
     this.startBtn.addEventListener("click", actions.start);
     this.pauseBtn.addEventListener("click", actions.pauseToggle);
@@ -79,34 +92,24 @@ export class DashboardController {
       button.addEventListener("click", () => actions.setSpeed(Number(button.dataset.speed)));
     });
 
+    // Settings modal
+    const settingsToggle = this.optionalElement<HTMLButtonElement>("settings-toggle");
+    const settingsModal = this.optionalElement<HTMLDivElement>("settings-modal");
+    const settingsClose = this.optionalElement<HTMLButtonElement>("settings-close");
+    const settingsBackdrop = settingsModal?.querySelector<HTMLDivElement>(".settings-modal-backdrop");
+    const toggleSettings = () => settingsModal?.classList.toggle("hidden");
+    settingsToggle?.addEventListener("click", toggleSettings);
+    settingsClose?.addEventListener("click", toggleSettings);
+    settingsBackdrop?.addEventListener("click", toggleSettings);
+
+    // No drawer needed — sim info is in bottom HUD
+
     // AI bindings
     this.aiModeToggle?.addEventListener("click", () => {
       const newMode: AIMode = this.currentAIMode === "classic" ? "llm" : "classic";
       this.currentAIMode = newMode;
       actions.setAIMode(newMode);
       this.updateModeToggleLabel();
-    });
-
-    this.aiApiKeyInput?.addEventListener("change", () => {
-      const key = this.aiApiKeyInput?.value.trim() ?? "";
-      actions.updateAIConfig({ apiKey: key });
-    });
-
-    this.aiProviderSelect?.addEventListener("change", () => {
-      const provider = (this.aiProviderSelect?.value ?? "openai") as AIConfig["provider"];
-      const preset = PROVIDER_PRESETS[provider];
-      if (preset) {
-        actions.updateAIConfig({ provider, baseUrl: preset.baseUrl });
-        this.populateModels(preset.models);
-        if (preset.models.length > 0) {
-          actions.updateAIConfig({ model: preset.models[0] });
-        }
-      }
-    });
-
-    this.aiModelSelect?.addEventListener("change", () => {
-      const model = this.aiModelSelect?.value ?? "";
-      actions.updateAIConfig({ model });
     });
 
     this.aiThinkIntervalMultiplierInput?.addEventListener("change", () => {
@@ -134,11 +137,48 @@ export class DashboardController {
       button.classList.toggle("active", Number(button.dataset.speed) === state.speed);
     });
 
+    // Render sim portraits (only when changed)
+    if (this.portraits) {
+      const nextPortraits = state.sims.map((sim) => {
+        const isActive = sim.id === state.selectedSimId;
+        const moodE = this.moodEmoji(sim.mood);
+        return `<div class="portrait ${isActive ? "active" : ""}" data-sim-id="${sim.id}">
+          ${isActive ? '<span class="portrait-plumbob">💎</span>' : ""}
+          ${sim.name.slice(0, 1).toUpperCase()}
+          <span class="portrait-mood">${moodE}</span>
+        </div>`;
+      }).join("");
+      if (this._lastPortraitsHTML !== nextPortraits) {
+        this._lastPortraitsHTML = nextPortraits;
+        this.portraits.innerHTML = nextPortraits;
+      }
+    }
+
     const selected = state.sims.find((sim) => sim.id === state.selectedSimId);
-    this.selectedSim.innerHTML = selected ? this.renderSelectedSim(selected, state) : "Click a Sim to inspect its state.";
-    this.eventLog.innerHTML = state.events
-      .map((event) => `<li>[${formatSimClock(event.atMs)}] ${event.text}</li>`)
-      .join("");
+    const nextSimHTML = selected
+      ? this.renderSelectedSim(selected, state)
+      : '<p class="hud-sim-empty">Click a sim</p>';
+    if (this._lastSimHTML !== nextSimHTML) {
+      this._lastSimHTML = nextSimHTML;
+      this.selectedSim.innerHTML = nextSimHTML;
+    }
+
+    // Push new events as floating notifications
+    // Events are newest-first (unshift), so scan from index 0
+    if (this.notifStack && state.events.length > 0) {
+      const newEvents: typeof state.events = [];
+      for (const event of state.events) {
+        if (event.id === this.lastSeenEventId) break;
+        newEvents.push(event);
+      }
+      // Show up to 3 newest (in chronological order)
+      for (const event of newEvents.slice(0, 3).reverse()) {
+        this.pushNotification(event.text, formatSimClock(event.atMs));
+      }
+      if (state.events.length > 0) {
+        this.lastSeenEventId = state.events[0].id;
+      }
+    }
 
     // Update AI status
     this.updateAIStatus(state);
@@ -151,19 +191,6 @@ export class DashboardController {
     const llmBadge = sim.brain.aiMode === "llm"
       ? `<span class="llm-badge llm-${sim.brain.llmStatus}">${sim.brain.llmStatus === "thinking" ? "thinking..." : sim.brain.llmStatus === "error" ? "error" : "LLM"}</span>`
       : "";
-
-    const needs = NEEDS.map((need) => {
-      const value = Math.round(sim.needs[need]);
-      return `
-        <div class="need-row">
-          <span>${NEED_CONFIG[need].label}</span>
-          <div class="need-bar">
-            <div class="need-bar-fill" style="width:${value}%; background:${NEED_CONFIG[need].color}"></div>
-          </div>
-          <span>${value}</span>
-        </div>
-      `;
-    }).join("");
 
     // Show memory if available
     let memoryHtml = "";
@@ -198,20 +225,61 @@ export class DashboardController {
       </div>
     `;
 
+    const profile = sim.profile;
+    const profileHtml = profile
+      ? `<div class="sim-profile"><strong>Profile</strong>
+          ${profile.personality ? `<div>${profile.personality}</div>` : ""}
+          ${profile.background ? `<div><em>Background:</em> ${profile.background}</div>` : ""}
+          ${profile.likes?.length ? `<div><em>Likes:</em> ${profile.likes.join(", ")}</div>` : ""}
+          ${profile.dislikes?.length ? `<div><em>Dislikes:</em> ${profile.dislikes.join(", ")}</div>` : ""}
+          ${profile.habits?.length ? `<div><em>Habits:</em> ${profile.habits.join(", ")}</div>` : ""}
+        </div>`
+      : "";
+
+    const needsBars = NEEDS.map((need) => {
+      const value = Math.round(sim.needs[need]);
+      const color = value > 50 ? NEED_CONFIG[need].color : value > 25 ? "var(--yellow)" : "var(--red)";
+      return `<div class="need-col">
+        <div class="need-col-bar"><div class="need-col-fill" style="height:${value}%; background:${color}"></div></div>
+        <span class="need-col-label">${NEED_CONFIG[need].label.slice(0, 3)}</span>
+      </div>`;
+    }).join("");
+
+    // Conversation transcript
+    let convoHtml = "";
+    if (this.conversationSystem) {
+      const activeConvo = this.conversationSystem.getActiveConversation(sim.id);
+      const recentConvo = activeConvo ?? this.conversationSystem.getRecentConversation(sim.id);
+      if (recentConvo && recentConvo.exchanges.length > 0) {
+        const isLive = !!activeConvo;
+        const header = isLive ? "💬 Conversation (live)" : "💬 Last Conversation";
+        const nameFor = (id: string) => state.sims.find((s) => s.id === id)?.name ?? id;
+        const lines = recentConvo.exchanges.map((ex) => {
+          const isSelf = ex.speakerId === sim.id;
+          return `<div class="convo-line ${isSelf ? "convo-self" : "convo-other"}">
+            <strong>${nameFor(ex.speakerId)}:</strong> ${ex.text}
+          </div>`;
+        }).join("");
+        convoHtml = `<div class="sim-conversation ${isLive ? "convo-live" : ""}">
+          <div class="convo-header">${header}</div>
+          ${lines}
+        </div>`;
+      }
+    }
+
     return `
-      <div class="sim-hero">
-        <div class="sim-avatar">${sim.name.slice(0, 1).toUpperCase()}</div>
-        <div>
-          <div class="sim-header">${sim.name}</div>
-          <div class="sim-subtitle">Trait: ${trait?.label ?? sim.traitId}</div>
-          <div class="sim-meta-row"><span class="sim-chip">Mood: ${sim.mood}</span><span class="sim-chip">Task: ${taskLabel}</span>${llmBadge}</div>
+      <div class="needs-bars">${needsBars}</div>
+      <div class="sim-info">
+        <div class="sim-info-name">${sim.name} ${llmBadge}</div>
+        <div class="sim-info-trait">${trait?.label ?? sim.traitId}</div>
+        <div class="sim-info-thought">"${sim.brain.thought}"</div>
+        <div class="sim-info-row">
+          <span class="sim-info-action">${taskLabel}</span>
+          <button class="chat-btn-big" data-sim-id="${sim.id}" data-sim-name="${sim.name}">💬 Chat</button>
         </div>
+        ${profileHtml}
+        ${convoHtml}
       </div>
-      ${needs}
-      <div class="sim-thought"><strong>Thought:</strong> ${sim.brain.thought}</div>
-      ${whyHtml}
-      ${relationshipHtml}
-      ${memoryHtml}
     `;
   }
 
@@ -235,7 +303,7 @@ export class DashboardController {
       : [];
 
     const rows: string[] = [];
-    rows.push(`<div><strong>Mode:</strong> LLM ${configured ? '<span class="ai-pill ok">API connected</span>' : '<span class="ai-pill bad">No API key</span>'}</div>`);
+    rows.push(`<div><strong>Mode:</strong> LLM ${configured ? '<span class="ai-pill ok">Connected</span>' : '<span class="ai-pill warn">Connecting...</span>'}</div>`);
     rows.push(`<div><strong>Usage:</strong> ${this.aiService.totalRequests} req · ${this.aiService.totalErrors} err</div>`);
 
     if (health.pausedUntilMs > 0) {
@@ -263,32 +331,10 @@ export class DashboardController {
   private syncAIConfigUI(): void {
     if (!this.aiService) return;
     const config = this.aiService.getConfig();
-
-    if (this.aiApiKeyInput) {
-      this.aiApiKeyInput.value = config.apiKey;
-    }
-    if (this.aiProviderSelect) {
-      this.aiProviderSelect.value = config.provider;
-    }
-
-    const preset = PROVIDER_PRESETS[config.provider];
-    if (preset) {
-      this.populateModels(preset.models);
-    }
-
-    if (this.aiModelSelect) {
-      this.aiModelSelect.value = config.model;
-    }
     if (this.aiThinkIntervalMultiplierInput) {
       this.aiThinkIntervalMultiplierInput.value = String(config.thinkIntervalMultiplier ?? 1);
     }
-
     this.updateModeToggleLabel();
-  }
-
-  private populateModels(models: string[]): void {
-    if (!this.aiModelSelect) return;
-    this.aiModelSelect.innerHTML = models.map((m) => `<option value="${m}">${m}</option>`).join("");
   }
 
   private updateModeToggleLabel(): void {
@@ -296,6 +342,34 @@ export class DashboardController {
       this.aiModeToggle.textContent = this.currentAIMode === "classic" ? "Switch to LLM" : "Switch to Classic";
       this.aiModeToggle.classList.toggle("active", this.currentAIMode === "llm");
     }
+  }
+
+  private pushNotification(text: string, time: string): void {
+    if (!this.notifStack) return;
+    const cls = text.includes("says") || text.includes("conversation") ? "notif-convo"
+      : text.includes("thinks") || text.includes("decided") ? "notif-thought"
+      : text.includes("relationship") || text.includes("friend") ? "notif-relationship"
+      : "";
+    const el = document.createElement("div");
+    el.className = `notif ${cls}`;
+    el.innerHTML = `<span class="notif-time">${time}</span>${text}`;
+    this.notifStack.appendChild(el);
+
+    // Auto-remove after 12s
+    setTimeout(() => {
+      el.classList.add("fade-out");
+      setTimeout(() => el.remove(), 400);
+    }, 12000);
+
+    // Cap visible notifications at 3
+    while (this.notifStack.children.length > 3) {
+      this.notifStack.firstElementChild?.remove();
+    }
+  }
+
+  private moodEmoji(mood: string): string {
+    const map: Record<string, string> = { great: "😊", good: "🙂", neutral: "😐", bad: "😟", awful: "😰" };
+    return map[mood] ?? "🙂";
   }
 
   private requireElement<T extends HTMLElement>(id: string): T {

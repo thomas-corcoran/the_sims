@@ -188,7 +188,7 @@ export class LLMBrain {
     worldState: WorldState,
     recalledMemories: MemoryEntry[],
   ): LLMMessage[] {
-    const systemPrompt = getPersonalityPrompt(sim.traitId, sim.name);
+    const systemPrompt = getPersonalityPrompt(sim.traitId, sim.name, sim.profile);
 
     const objectList = worldState.objects
       .map((o) => `  ${o.id} (${o.type}, "${o.label}")${o.occupiedBy ? ` [occupied by ${o.occupiedBy}]` : " [free]"}`)
@@ -242,10 +242,13 @@ Decide your next action. Respond with ONLY a JSON object:
   "targetObjectId": "object-id if use_object",
   "targetSimId": "sim-id if talk",
   "message": "what you'd say if talking",
-  "thought": "your inner thought (in character, 1 sentence)"
+  "thought": "your inner thought (in character, 1 sentence)",
+  "durationS": number (how many sim-seconds to spend on this activity — be realistic),
+  "mood": "great" | "good" | "neutral" | "bad" | "awful",
+  "moodReason": "brief reason for your mood (in character, e.g. 'just had a great chat with Leah' or 'so hungry I can barely think')"
 }
 
-Let relationships naturally influence who you talk to (friends for support, rivals for conflict avoidance unless in-character). Pick the action that makes most sense for your personality and current needs. If a need is below 30, it's getting urgent. Below 15 is an emergency.`;
+You decide everything: what to do, how long, and how you feel about it. Your mood should reflect your whole situation — needs, recent memories, relationships, personality. A social butterfly who just had a great conversation might feel great even if a bit hungry. A loner forced into small talk might feel bad even with full needs.`;
 
     return [
       { role: "system", content: systemPrompt },
@@ -284,8 +287,17 @@ Let relationships naturally influence who you talk to (friends for support, riva
       if (action !== "use_object" && action !== "talk" && action !== "wander") return null;
 
       const thought = typeof parsed.thought === "string" ? parsed.thought : "...";
+      const rawDuration = typeof parsed.durationS === "number" && parsed.durationS > 0
+        ? Math.round(parsed.durationS * 1000)
+        : undefined;
+      // Clamp between 3s and 90s
+      const durationMs = rawDuration ? Math.max(3000, Math.min(90000, rawDuration)) : undefined;
 
-      const decision: LLMDecision = { action, thought };
+      const validMoods = ["great", "good", "neutral", "bad", "awful"];
+      const mood = typeof parsed.mood === "string" && validMoods.includes(parsed.mood) ? parsed.mood : undefined;
+      const moodReason = typeof parsed.moodReason === "string" ? parsed.moodReason : undefined;
+
+      const decision: LLMDecision = { action, thought, durationMs, mood, moodReason };
 
       if (action === "use_object") {
         const targetId = parsed.targetObjectId;

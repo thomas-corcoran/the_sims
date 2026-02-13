@@ -2,7 +2,7 @@ import type { RelationshipMap } from "./relationships";
 
 export type NeedKey = "hunger" | "energy" | "hygiene" | "fun" | "social" | "bladder";
 
-export type ObjectType = "fridge" | "bed" | "shower" | "toilet" | "tv";
+export type ObjectType = string;
 
 export type WorldMode = "menu" | "running" | "paused";
 
@@ -20,6 +20,25 @@ export interface RoomDefinition {
   fill: string;
 }
 
+/** A single draw instruction that the renderer interprets */
+export interface DrawCommand {
+  shape: "rect" | "circle" | "ellipse" | "line" | "triangle";
+  x?: number;          // offset from center
+  y?: number;
+  w?: number;          // width (rect)
+  h?: number;          // height (rect)
+  r?: number;          // radius (circle)
+  rx?: number;         // x radius (ellipse)
+  ry?: number;         // y radius (ellipse)
+  x2?: number;         // end x (line)
+  y2?: number;         // end y (line)
+  fill?: string;       // hex color
+  alpha?: number;      // 0-1
+  stroke?: string;     // hex stroke color
+  strokeWidth?: number;
+  rotation?: number;   // degrees
+}
+
 export interface ObjectDefinition {
   id: string;
   type: ObjectType;
@@ -28,6 +47,10 @@ export interface ObjectDefinition {
   y: number;
   radius: number;
   color: string;
+  description?: string;        // LLM-readable description of what this object is
+  emoji?: string;               // legacy, unused
+  effects?: Record<string, number>; // per-object need effects (overrides type-level OBJECT_EFFECTS)
+  visual?: DrawCommand[];       // LLM-generated draw commands for rendering
 }
 
 export interface NeedMeta {
@@ -90,6 +113,17 @@ export interface BrainState {
   llmStatus: "idle" | "thinking" | "error";
 }
 
+export interface SimProfile {
+  background?: string;
+  personality?: string;
+  likes?: string[];
+  dislikes?: string[];
+  habits?: string[];
+  physicalFeatures?: string;
+  voiceStyle?: string;
+  aspiration?: string;
+}
+
 export interface SimAgent extends Point {
   id: string;
   name: string;
@@ -100,6 +134,8 @@ export interface SimAgent extends Point {
   traitId: string;
   needs: SimNeeds;
   mood: string;
+  moodBoost: number; // temporary mood modifier from events (-30 to +30), decays over time
+  profile?: SimProfile;
   brain: BrainState;
 }
 

@@ -14,9 +14,34 @@ const PERSONALITY_MAP: Record<string, string> = {
 
 const DEFAULT_PERSONALITY = `You are a sim with a unique personality. You have your own preferences and quirks. You make decisions based on your needs and moods.`;
 
-export function getPersonalityPrompt(traitId: string, simName: string): string {
+interface PersonalityDetails {
+  background?: string;
+  personality?: string;
+  likes?: string[];
+  dislikes?: string[];
+  habits?: string[];
+  physicalFeatures?: string;
+  voiceStyle?: string;
+  aspiration?: string;
+}
+
+export function getPersonalityPrompt(traitId: string, simName: string, details?: PersonalityDetails): string {
   const trait = PERSONALITY_MAP[traitId] ?? DEFAULT_PERSONALITY;
-  return `Your name is ${simName}. ${trait}
+  const extra = details
+    ? `
+Character dossier:
+- Background: ${details.background ?? "unknown"}
+- Personality details: ${details.personality ?? "not specified"}
+- Likes: ${(details.likes ?? []).join(", ") || "none listed"}
+- Dislikes: ${(details.dislikes ?? []).join(", ") || "none listed"}
+- Habits: ${(details.habits ?? []).join(", ") || "none listed"}
+- Physical features: ${details.physicalFeatures ?? "not specified"}
+- Voice style: ${details.voiceStyle ?? "not specified"}
+- Aspiration: ${details.aspiration ?? "not specified"}
+`
+    : "";
+
+  return `Your name is ${simName}. ${trait}${extra}
 
 You live in a shared house with other sims. You are an autonomous agent making decisions about what to do next. Stay in character. Be concise but expressive. Your thoughts should reflect your personality.`;
 }

@@ -64,12 +64,13 @@ export class SimulationEngine {
   private aiBrain: AIBrainFn | null = null;
 
   private conversationStarter: ConversationStartFn | null = null;
+  private conversationChecker: ((simId: string) => boolean) | null = null;
 
   private aiMode: AIMode = "classic";
 
   private pendingLLMSims = new Set<string>();
 
-  private llmRethinkIntervalMs = 8000;
+  private llmRethinkIntervalMs = 20000;
 
   private llmThinkIntervalMultiplier = 1;
 
@@ -97,6 +98,62 @@ export class SimulationEngine {
 
   getAIMode(): AIMode {
     return this.aiMode;
+  }
+
+  // ─── Runtime object/sim/world manipulation ───────────────
+  addObject(obj: WorldObject): void {
+    this.state.objects.push(obj);
+    this.addEvent(`🆕 New object: ${obj.label}`);
+  }
+
+  replaceObjects(objects: WorldObject[]): void {
+    this.state.objects = objects;
+    this.addEvent(`🧱 Environment refreshed (${objects.length} objects)`);
+  }
+
+  addRoom(room: { name: string; x: number; y: number; w: number; h: number; fill: string }): void {
+    this.state.rooms.push(room);
+    this.addEvent(`🏠 New room: ${room.name}`);
+  }
+
+  replaceRooms(rooms: Array<{ name: string; x: number; y: number; w: number; h: number; fill: string }>): void {
+    this.state.rooms = rooms;
+    this.addEvent(`🏠 World layout updated (${rooms.length} rooms)`);
+  }
+
+  removeObject(objectId: string): void {
+    const idx = this.state.objects.findIndex((o) => o.id === objectId);
+    if (idx < 0) return;
+    const obj = this.state.objects[idx];
+    // Release any sim using it
+    for (const sim of this.state.sims) {
+      if (sim.brain.task?.kind === "use_object" && (sim.brain.task as any).targetObjectId === objectId) {
+        sim.brain.task = null;
+        sim.brain.rethinkMs = 0;
+      }
+    }
+    this.state.objects.splice(idx, 1);
+    this.addEvent(`🗑️ Removed: ${obj.label}`);
+  }
+
+  moveObject(objectId: string, x: number, y: number): void {
+    const obj = this.state.objects.find((o) => o.id === objectId);
+    if (!obj) return;
+    obj.x = x;
+    obj.y = y;
+  }
+
+  updateObject(objectId: string, patch: Partial<WorldObject>): void {
+    const obj = this.state.objects.find((o) => o.id === objectId);
+    if (!obj) return;
+    Object.assign(obj, patch);
+    this.addEvent(`✏️ Updated: ${obj.label}`);
+  }
+
+  addSim(sim: SimAgent): void {
+    this.state.sims.push(sim);
+    this.state.relationships = initializeRelationships(this.state.sims);
+    this.addEvent(`🧬 New sim moved in: ${sim.name}`);
   }
 
   getRelationship(simAId: string, simBId: string): number {
@@ -134,6 +191,10 @@ export class SimulationEngine {
 
   setConversationStarter(starter: ConversationStartFn | null): void {
     this.conversationStarter = starter;
+  }
+
+  setConversationChecker(checker: ((simId: string) => boolean) | null): void {
+    this.conversationChecker = checker;
   }
 
   setAIMode(mode: AIMode): void {
@@ -287,6 +348,13 @@ export class SimulationEngine {
         traitId: trait.id,
         needs: this.createNeeds(),
         mood: "Calm",
+        moodBoost: 0,
+        profile: {
+          personality: trait.label,
+          likes: [],
+          dislikes: [],
+          habits: [],
+        },
         brain: {
           thought: "Waiting for simulation start.",
           rethinkMs: 0,
@@ -341,6 +409,15 @@ export class SimulationEngine {
     return TRAIT_MAP[sim.traitId]?.needWeight[need] ?? 1;
   }
 
+  /** Energy + mood affect walking speed: tired/sad sims shuffle, happy/energized sims stride */
+  private moodSpeedMultiplier(sim: SimAgent): number {
+    const energy = sim.needs.energy / 100;   // 0-1
+    const moodMap: Record<string, number> = { great: 1.15, good: 1.05, neutral: 1.0, bad: 0.85, awful: 0.7 };
+    const moodFactor = moodMap[sim.mood] ?? 1.0;
+    const energyFactor = 0.6 + 0.4 * energy; // 0.6 at empty, 1.0 at full
+    return moodFactor * energyFactor;
+  }
+
   private traitSpeed(sim: SimAgent): number {
     return TRAIT_MAP[sim.traitId]?.speed ?? 1;
   }
@@ -378,12 +455,23 @@ export class SimulationEngine {
     }
 
     sim.brain.rethinkMs -= dtSeconds * 1000;
-    sim.mood = this.evaluateMood(sim);
+    // In classic mode, engine evaluates mood from needs.
+    // In LLM mode, the LLM decides mood — we only decay moodBoost here.
+    if (sim.brain.aiMode !== "llm") {
+      sim.mood = this.evaluateMood(sim, dtSeconds);
+    } else {
+      // Still decay moodBoost for conversation effects
+      if (sim.moodBoost > 0) sim.moodBoost = Math.max(0, sim.moodBoost - dtSeconds * 0.5);
+      else if (sim.moodBoost < 0) sim.moodBoost = Math.min(0, sim.moodBoost + dtSeconds * 0.5);
+    }
   }
 
   private decayNeeds(sim: SimAgent, dtSeconds: number): void {
+    const trait = TRAIT_MAP[sim.traitId];
     for (const need of NEEDS) {
-      sim.needs[need] = clamp(sim.needs[need] - NEED_DECAY_PER_SECOND[need] * dtSeconds);
+      // Personality affects decay: a foodie (hunger weight 1.33) gets hungry 33% faster
+      const personalityMultiplier = trait?.needWeight[need] ?? 1;
+      sim.needs[need] = clamp(sim.needs[need] - NEED_DECAY_PER_SECOND[need] * personalityMultiplier * dtSeconds);
     }
   }
 
@@ -398,16 +486,23 @@ export class SimulationEngine {
     return sim.brain.task.needKey !== emergencyNeed;
   }
 
-  private evaluateMood(sim: SimAgent): string {
+  private evaluateMood(sim: SimAgent, dtSeconds: number): string {
+    // Decay mood boost toward zero
+    if (sim.moodBoost > 0) sim.moodBoost = Math.max(0, sim.moodBoost - dtSeconds * 0.5);
+    else if (sim.moodBoost < 0) sim.moodBoost = Math.min(0, sim.moodBoost + dtSeconds * 0.5);
+
     const values = NEEDS.map((need) => sim.needs[need]);
     const average = values.reduce((sum, value) => sum + value, 0) / values.length;
     const lowest = Math.min(...values);
-    if (lowest < 10) return "Critical";
-    if (lowest < 24) return "Stressed";
-    if (average > 82) return "Inspired";
-    if (average > 68) return "Content";
-    if (average > 52) return "Calm";
-    return "Uneasy";
+    // Combine needs average with mood boost (boost can swing ±30)
+    const effective = Math.max(0, Math.min(100, average + sim.moodBoost));
+
+    if (lowest < 10) return "awful";
+    if (lowest < 24 || effective < 25) return "bad";
+    if (effective > 82) return "great";
+    if (effective > 65) return "good";
+    if (effective > 45) return "neutral";
+    return "bad";
   }
 
   private getObjectById(objectId: string): WorldObject | undefined {
@@ -418,12 +513,16 @@ export class SimulationEngine {
     return this.state.sims.find((candidate) => candidate.id === simId);
   }
 
-  private announceTask(sim: SimAgent, label: string): void {
+  private announceTask(sim: SimAgent, label: string, important = false): void {
     if (sim.brain.lastAnnouncedTask === label) {
       return;
     }
     sim.brain.lastAnnouncedTask = label;
-    this.addEvent(`${sim.name}: ${label}`);
+    // Only push important events (conversations, mood) as toasts
+    // All events still go to the log
+    if (important) {
+      this.addEvent(`${sim.name}: ${label}`);
+    }
   }
 
   private withMotiveTag(sim: SimAgent, kind: AgentTask["kind"], needKey: NeedKey, thought: string, targetSimId?: string): string {
@@ -509,13 +608,13 @@ export class SimulationEngine {
         stage: "routing",
         thought: this.withMotiveTag(sim, "wander", "fun", "wandering to cool off"),
         destination,
-        remainingMs: randomBetween(this.rng, 2200, 4500),
+        remainingMs: randomBetween(this.rng, 8000, 15000),
         waypoints: [destination],
         waypointIndex: 0,
       };
       sim.brain.task = wanderTask;
       sim.brain.thought = wanderTask.thought;
-      sim.brain.rethinkMs = randomBetween(this.rng, 1000, 2200);
+      sim.brain.rethinkMs = randomBetween(this.rng, 6000, 12000);
       this.announceTask(sim, wanderTask.thought);
       this.planRoute(sim, wanderTask, destination);
       return;
@@ -533,13 +632,13 @@ export class SimulationEngine {
         stage: "moving",
         thought: top.thought,
         targetSimId: partner.id,
-        remainingMs: randomBetween(this.rng, 3500, 6500),
+        remainingMs: randomBetween(this.rng, 8000, 15000),
         waypoints: [],
         waypointIndex: 0,
       };
       sim.brain.task = task;
       sim.brain.thought = task.thought;
-      sim.brain.rethinkMs = randomBetween(this.rng, 1400, 2500);
+      sim.brain.rethinkMs = randomBetween(this.rng, 8000, 15000);
       this.announceTask(sim, task.thought);
       return;
     }
@@ -556,13 +655,13 @@ export class SimulationEngine {
         stage: "routing",
         thought: top.thought,
         targetObjectId: targetObject.id,
-        remainingMs: randomBetween(this.rng, 5000, 9000),
+        remainingMs: this.estimateUseDuration(sim, top.needKey),
         waypoints: [{ x: targetObject.x, y: targetObject.y }],
         waypointIndex: 0,
       };
       sim.brain.task = task;
       sim.brain.thought = task.thought;
-      sim.brain.rethinkMs = randomBetween(this.rng, 1200, 2200);
+      sim.brain.rethinkMs = randomBetween(this.rng, 15000, 30000);
       this.announceTask(sim, task.thought);
       this.planRoute(sim, task, targetObject);
     }
@@ -591,6 +690,11 @@ export class SimulationEngine {
       sim.brain.llmStatus = "idle";
       sim.brain.aiMode = "llm";
 
+      // LLM decides the sim's mood
+      if (decision.mood) {
+        sim.mood = decision.mood;
+      }
+
       if (decision.action === "use_object" && decision.targetObjectId) {
         const targetObject = this.getObjectById(decision.targetObjectId);
         if (!targetObject) return;
@@ -602,7 +706,7 @@ export class SimulationEngine {
           stage: "routing",
           thought: taggedThought,
           targetObjectId: targetObject.id,
-          remainingMs: randomBetween(this.rng, 5000, 9000),
+          remainingMs: decision.durationMs ?? this.estimateUseDuration(sim, needKey),
           waypoints: [{ x: targetObject.x, y: targetObject.y }],
           waypointIndex: 0,
         };
@@ -621,14 +725,14 @@ export class SimulationEngine {
           stage: "moving",
           thought: taggedThought,
           targetSimId: partner.id,
-          remainingMs: randomBetween(this.rng, 3500, 6500),
+          remainingMs: decision.durationMs ?? randomBetween(this.rng, 10000, 20000),
           waypoints: [],
           waypointIndex: 0,
         };
         sim.brain.task = task;
         sim.brain.thought = taggedThought;
         sim.brain.rethinkMs = this.effectiveLLMRethinkMs();
-        this.announceTask(sim, `🤖 ${taggedThought}`);
+        this.announceTask(sim, `🤖 ${taggedThought}`, true);
 
         // Start a conversation if we have a conversation system
         if (this.conversationStarter) {
@@ -644,7 +748,7 @@ export class SimulationEngine {
           stage: "routing",
           thought: taggedThought,
           destination,
-          remainingMs: randomBetween(this.rng, 2200, 4500),
+          remainingMs: decision.durationMs ?? randomBetween(this.rng, 8000, 15000),
           waypoints: [destination],
           waypointIndex: 0,
         };
@@ -669,6 +773,16 @@ export class SimulationEngine {
         this.lastLLMErrorAtMs = now;
       }
     });
+  }
+
+  /** Classic-mode fallback: estimate duration from how depleted the need is */
+  private estimateUseDuration(sim: SimAgent, needKey: NeedKey): number {
+    const needValue = sim.needs[needKey] ?? 50;
+    // Lower need = spend longer (more urgent). Range: 8s (full) to 35s (empty)
+    const t = 1 - needValue / 100; // 0 = full, 1 = empty
+    const minMs = 8000 + t * 27000;
+    const maxMs = minMs + 5000;
+    return randomBetween(this.rng, minMs, maxMs);
   }
 
   private objectTypeToNeed(type: string): NeedKey {
@@ -750,16 +864,26 @@ export class SimulationEngine {
     }
 
     task.remainingMs -= dtSeconds * 1000;
-    for (const [need, delta] of Object.entries(OBJECT_EFFECTS[target.type])) {
-      const key = need as NeedKey;
-      sim.needs[key] = clamp(sim.needs[key] + delta * dtSeconds);
+    sim.vx = 0;
+    sim.vy = 0;
+
+    // Apply need effects at a slow constant rate — the longer you stay, the more you restore
+    const effects = target.effects ?? OBJECT_EFFECTS[target.type];
+    if (effects) {
+      for (const [need, rate] of Object.entries(effects)) {
+        const key = need as NeedKey;
+        // Use 1/3 of the original rate so effects accumulate gradually
+        sim.needs[key] = clamp(sim.needs[key] + (rate as number) * 0.33 * dtSeconds);
+      }
     }
 
-    if (task.remainingMs <= 0 || sim.needs[task.needKey] > 94) {
+    if (task.remainingMs <= 0) {
       target.occupiedBy = null;
       sim.brain.task = null;
-      sim.brain.rethinkMs = 0;
-      sim.brain.thought = `Done with ${target.label}. Choosing next goal.`;
+      sim.brain.rethinkMs = randomBetween(this.rng, 3000, 8000);
+      sim.vx = 0;
+      sim.vy = 0;
+      sim.brain.thought = `Done with ${target.label}. Taking a moment.`;
     }
   }
 
@@ -779,27 +903,61 @@ export class SimulationEngine {
       if (arrived) {
         task.stage = "performing";
         sim.brain.thought = this.withMotiveTag(sim, "talk", "social", `talking to ${partner.name}`, partner.id);
+        sim.brain.rethinkMs = 120000; // locked until conversation ends
+        // Lock the partner into the conversation — stop whatever they're doing
+        partner.brain.task = {
+          kind: "talk",
+          needKey: "social",
+          stage: "performing",
+          thought: this.withMotiveTag(partner, "talk", "social", `talking to ${sim.name}`, sim.id),
+          targetSimId: sim.id,
+          remainingMs: task.remainingMs,
+          waypoints: [],
+          waypointIndex: 0,
+        };
+        partner.brain.thought = partner.brain.task.thought;
+        partner.brain.rethinkMs = 120000; // locked until conversation ends
       }
       return;
     }
 
-    if (distance(sim, partner) > 115) {
-      task.stage = "moving";
-      return;
-    }
-
-    task.remainingMs -= dtSeconds * 1000;
+    // Performing — both sims stand still and talk
     sim.vx = 0;
     sim.vy = 0;
+    partner.vx = 0;
+    partner.vy = 0;
     sim.needs.social = clamp(sim.needs.social + 16 * dtSeconds);
     sim.needs.fun = clamp(sim.needs.fun + 4 * dtSeconds);
     partner.needs.social = clamp(partner.needs.social + 7 * dtSeconds);
     partner.needs.fun = clamp(partner.needs.fun + 2 * dtSeconds);
 
-    if (task.remainingMs <= 0 || sim.needs.social > 90) {
+    // Check if the conversation system says they're still talking
+    const stillTalking = this.conversationChecker?.(sim.id) ?? false;
+    // Fallback: use remainingMs if no conversation system
+    if (!this.conversationChecker) {
+      task.remainingMs -= dtSeconds * 1000;
+    }
+
+    if (!stillTalking && this.conversationChecker) {
+      // Conversation ended naturally — release both sims
+      sim.brain.task = null;
+      sim.brain.rethinkMs = randomBetween(this.rng, 3000, 6000);
+      sim.brain.thought = "That was a nice chat.";
+      if (partner.brain.task?.kind === "talk" && (partner.brain.task as TalkTask).targetSimId === sim.id) {
+        partner.brain.task = null;
+        partner.brain.rethinkMs = randomBetween(this.rng, 3000, 6000);
+        partner.brain.thought = "That was a nice chat.";
+      }
+    } else if (!this.conversationChecker && task.remainingMs <= 0) {
+      // Classic mode fallback
       sim.brain.task = null;
       sim.brain.rethinkMs = 0;
       sim.brain.thought = "Chat complete. Back to planning.";
+      if (partner.brain.task?.kind === "talk" && (partner.brain.task as TalkTask).targetSimId === sim.id) {
+        partner.brain.task = null;
+        partner.brain.rethinkMs = 0;
+        partner.brain.thought = "Chat complete. Back to planning.";
+      }
     }
   }
 
@@ -812,7 +970,9 @@ export class SimulationEngine {
     sim.brain.thought = task.thought;
     if (arrived || task.remainingMs <= 0) {
       sim.brain.task = null;
-      sim.brain.rethinkMs = 0;
+      sim.brain.rethinkMs = randomBetween(this.rng, 3000, 8000); // pause before next activity
+      sim.vx = 0;
+      sim.vy = 0;
     }
   }
 
@@ -847,7 +1007,7 @@ export class SimulationEngine {
       return true;
     }
 
-    const speed = SIM_BASE_SPEED * this.traitSpeed(sim);
+    const speed = SIM_BASE_SPEED * this.traitSpeed(sim) * this.moodSpeedMultiplier(sim);
     const step = Math.min(speed * dtSeconds, Math.max(0, dist - arriveDistance));
     const nx = dx / (dist || 1);
     const ny = dy / (dist || 1);
