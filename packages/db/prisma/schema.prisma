@@ -1,0 +1,116 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  authProvider String
+  authSubject  String
+  email        String?  @unique
+  displayName  String?
+  role         String   @default("user")
+  status       String   @default("active")
+  lastLoginAt  DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  worlds       World[]
+  usage        UsageLedger[]
+
+  @@unique([authProvider, authSubject])
+  @@index([status])
+}
+
+model Plan {
+  id                       String   @id @default(uuid()) @db.Uuid
+  code                     String   @unique
+  name                     String
+  dailyTurnLimit           Int
+  dailyTokenLimit          Int
+  maxWorlds                Int
+  maxConcurrentSimulations Int
+  maxRequestsPerMinute     Int
+  isActive                 Boolean  @default(true)
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+}
+
+model World {
+  id             String    @id @default(uuid()) @db.Uuid
+  ownerUserId    String    @db.Uuid
+  name           String
+  description    String?
+  status         String    @default("idle")
+  state          Json      @default("{}")
+  lastTickAt     DateTime?
+  simCount       Int       @default(0)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+
+  owner          User      @relation(fields: [ownerUserId], references: [id])
+  sims           Sim[]
+  events         Event[]
+  usage          UsageLedger[]
+
+  @@index([ownerUserId, createdAt(sort: Desc)])
+  @@index([status])
+}
+
+model Sim {
+  id           String   @id @default(uuid()) @db.Uuid
+  worldId      String   @db.Uuid
+  name         String
+  persona      Json     @default("{}")
+  stats        Json     @default("{}")
+  currentGoal  String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  world        World    @relation(fields: [worldId], references: [id], onDelete: Cascade)
+
+  @@index([worldId])
+  @@index([worldId, isActive])
+}
+
+model Event {
+  id           String   @id @default(uuid()) @db.Uuid
+  worldId      String   @db.Uuid
+  tickNumber   BigInt
+  eventType    String
+  payload      Json
+  createdAt    DateTime @default(now())
+
+  world        World    @relation(fields: [worldId], references: [id], onDelete: Cascade)
+
+  @@index([worldId, tickNumber(sort: Desc)])
+  @@index([worldId, createdAt(sort: Desc)])
+}
+
+model UsageLedger {
+  id              String   @id @default(uuid()) @db.Uuid
+  userId          String   @db.Uuid
+  worldId         String?  @db.Uuid
+  requestId       String
+  metric          String
+  quantity        BigInt
+  provider        String?
+  model           String?
+  unitCostMicros  BigInt?
+  totalCostMicros BigInt?
+  occurredAt      DateTime @default(now())
+  meta            Json     @default("{}")
+
+  user            User     @relation(fields: [userId], references: [id])
+  world           World?   @relation(fields: [worldId], references: [id])
+
+  @@unique([requestId, metric])
+  @@index([userId, occurredAt(sort: Desc)])
+  @@index([occurredAt(sort: Desc)])
+}

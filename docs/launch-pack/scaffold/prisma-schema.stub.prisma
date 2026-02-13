@@ -1,0 +1,74 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(uuid())
+  authProvider String
+  authSubject  String
+  email        String?  @unique
+  displayName  String?
+  role         String   @default("user")
+  status       String   @default("active")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  worlds       World[]
+  usage        UsageLedger[]
+
+  @@unique([authProvider, authSubject])
+}
+
+model World {
+  id          String   @id @default(uuid())
+  ownerUserId String
+  name        String
+  description String?
+  status      String   @default("idle")
+  state       Json
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  owner       User     @relation(fields: [ownerUserId], references: [id])
+  sims        Sim[]
+  events      Event[]
+}
+
+model Sim {
+  id        String   @id @default(uuid())
+  worldId   String
+  name      String
+  persona   Json
+  stats     Json
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  world     World    @relation(fields: [worldId], references: [id], onDelete: Cascade)
+}
+
+model Event {
+  id         String   @id @default(uuid())
+  worldId    String
+  tickNumber BigInt
+  eventType  String
+  payload    Json
+  createdAt  DateTime @default(now())
+
+  world      World    @relation(fields: [worldId], references: [id], onDelete: Cascade)
+}
+
+model UsageLedger {
+  id        String   @id @default(uuid())
+  userId    String
+  metric    String
+  quantity  BigInt
+  occurredAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id])
+}

@@ -1,0 +1,49 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: agentsims-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: agentsims
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7
+    container_name: agentsims-redis
+    ports:
+      - "6379:6379"
+
+  api:
+    image: node:22
+    container_name: agentsims-api
+    working_dir: /app
+    volumes:
+      - ./:/app
+    command: sh -c "npm install && npm run dev:api"
+    env_file:
+      - apps/api/.env
+    ports:
+      - "3000:3000"
+    depends_on:
+      - postgres
+      - redis
+
+  worker:
+    image: node:22
+    container_name: agentsims-worker
+    working_dir: /app
+    volumes:
+      - ./:/app
+    command: sh -c "npm install && npm run dev:worker"
+    env_file:
+      - apps/worker/.env
+    depends_on:
+      - postgres
+      - redis
+
+volumes:
+  postgres_data:

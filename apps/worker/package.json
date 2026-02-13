@@ -1,0 +1,21 @@
+{
+  "name": "@agentsims/worker",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node --enable-source-maps dist/index.js",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@agentsims/db": "file:../../packages/db",
+    "bullmq": "^5.58.3"
+  },
+  "devDependencies": {
+    "@types/node": "^25.2.3",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.3"
+  }
+}
