@@ -67,6 +67,23 @@ body{font-family:"Avenir Next","Trebuchet MS",sans-serif;background:#0a0e14;colo
 .activity-item{display:grid;grid-template-columns:44px 1fr;gap:6px;align-items:start;font-size:.65rem;line-height:1.2;color:#e7edf7}
 .activity-tag{font-size:.58rem;color:#9fb7d5;background:rgba(70,100,135,.35);border:1px solid rgba(159,183,213,.35);padding:1px 4px;border-radius:6px;text-align:center}
 
+.activity-item{border-left:2px solid transparent;padding-left:4px;border-radius:4px}
+.activity-now{border-left-color:#ef7f44}
+.activity-bond{border-left-color:#7dd3a7}
+.activity-friction{border-left-color:#f6a5a5}
+.activity-chat{border-left-color:#8bbcf5}
+.activity-memory-action,.activity-memory-relationship,.activity-memory-conversation{border-left-color:#c7b38a}
+.activity-memory-event,.activity-memory-summary{border-left-color:#8a98ab}
+.activity-now .activity-tag{color:#ffd8b7;background:rgba(239,127,68,.25);border-color:rgba(239,127,68,.45)}
+.activity-bond .activity-tag{color:#d5ffe8;background:rgba(66,160,116,.25);border-color:rgba(66,160,116,.45)}
+.activity-friction .activity-tag{color:#ffdede;background:rgba(190,78,95,.25);border-color:rgba(190,78,95,.45)}
+.activity-chat .activity-tag{color:#dbeaff;background:rgba(84,128,189,.25);border-color:rgba(84,128,189,.45)}
+.activity-pulse{animation:activityPulse 1.4s ease-in-out infinite alternate}
+.activity-scroll::-webkit-scrollbar{width:8px}
+.activity-scroll::-webkit-scrollbar-thumb{background:rgba(132,156,186,.38);border-radius:999px}
+.activity-scroll::-webkit-scrollbar-track{background:rgba(255,255,255,.03)}
+@keyframes activityPulse{from{background:rgba(239,127,68,.08)}to{background:rgba(239,127,68,.18)}}
+
 .hud-time-controls{width:220px;padding:10px 12px;border-left:1px solid var(--hud-border);display:flex;flex-direction:column;justify-content:center;gap:8px}
 .hud-clock{font-size:.82rem}
 .hud-speed-row{display:flex;gap:6px;align-items:center}

@@ -211,18 +211,18 @@ export class DashboardController {
       </div>`;
     }).join("");
 
-    const activityItems: string[] = [];
-    activityItems.push(`<div class="activity-item"><span class="activity-tag">Now</span><span>${taskLabel} · ${sim.brain.thought}</span></div>`);
+    const activityItems: Array<{ kind: string; tag: string; text: string; pulse?: boolean }> = [];
+    activityItems.push({ kind: "now", tag: "Now", text: `${taskLabel} · ${sim.brain.thought}`, pulse: true });
 
-    if (friend) activityItems.push(`<div class="activity-item"><span class="activity-tag">Bond</span><span>Closest friend: ${nameFor(friend.simId)} (${friend.value})</span></div>`);
-    if (rival) activityItems.push(`<div class="activity-item"><span class="activity-tag">Friction</span><span>Top rival: ${nameFor(rival.simId)} (${rival.value})</span></div>`);
+    if (friend) activityItems.push({ kind: "bond", tag: "Bond", text: `Closest friend: ${nameFor(friend.simId)} (${friend.value})` });
+    if (rival) activityItems.push({ kind: "friction", tag: "Friction", text: `Top rival: ${nameFor(rival.simId)} (${rival.value})` });
 
     if (this.conversationSystem) {
       const convo = this.conversationSystem.getActiveConversation(sim.id) ?? this.conversationSystem.getRecentConversation(sim.id);
       if (convo?.exchanges?.length) {
         const recent = convo.exchanges.slice(-4);
         for (const ex of recent) {
-          activityItems.push(`<div class="activity-item"><span class="activity-tag">💬</span><span><strong>${nameFor(ex.speakerId)}:</strong> ${ex.text}</span></div>`);
+          activityItems.push({ kind: "chat", tag: "💬", text: `<strong>${nameFor(ex.speakerId)}:</strong> ${ex.text}` });
         }
       }
     }
@@ -230,11 +230,15 @@ export class DashboardController {
     if (this.llmBrain) {
       const aiState = this.llmBrain.getSimAIState(sim.id);
       for (const mem of aiState.memory.slice(-4).reverse()) {
-        activityItems.push(`<div class="activity-item"><span class="activity-tag">${mem.summary ? "Σ" : mem.type.slice(0, 1).toUpperCase()}</span><span>${mem.text}</span></div>`);
+        const kind = mem.summary ? "memory-summary" : `memory-${mem.type}`;
+        const tag = mem.summary ? "Σ" : mem.type.slice(0, 1).toUpperCase();
+        activityItems.push({ kind, tag, text: mem.text });
       }
     }
 
-    const activityHtml = activityItems.slice(0, 10).join("");
+    const activityHtml = activityItems.slice(0, 10)
+      .map((item) => `<div class="activity-item activity-${item.kind}${item.pulse ? " activity-pulse" : ""}"><span class="activity-tag">${item.tag}</span><span>${item.text}</span></div>`)
+      .join("");
 
     return `
       <div class="needs-bars">${needsBars}</div>
