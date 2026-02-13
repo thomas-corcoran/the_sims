@@ -190,49 +190,17 @@ export class DashboardController {
       ? `<span class="llm-badge llm-${sim.brain.llmStatus}">${sim.brain.llmStatus === "thinking" ? "thinking..." : sim.brain.llmStatus === "error" ? "error" : "LLM"}</span>`
       : "";
 
-    // Show memory if available
-    let memoryHtml = "";
-    let whyHtml = "";
-    if (this.llmBrain) {
-      const aiState = this.llmBrain.getSimAIState(sim.id);
-      if (aiState.lastDecisionWhyMemories.length > 0) {
-        whyHtml = `
-          <div class="sim-why">
-            <strong>Why this decision?</strong>
-            <ul>${aiState.lastDecisionWhyMemories.map((m) => `<li>[${m.type}] ${m.text}</li>`).join("")}</ul>
-          </div>
-        `;
-      }
-      if (aiState.memory.length > 0) {
-        memoryHtml = `<div class="sim-memory"><strong>Memory:</strong><ul>${aiState.memory.slice(-8).reverse().map((m) => `<li>${m.summary ? "[summary]" : `[${m.type}]`} ${m.text}</li>`).join("")}</ul></div>`;
-      }
-    }
+    const profile = sim.profile;
+    const profileChips = [
+      profile?.likes?.length ? `❤️ ${profile.likes.slice(0, 2).join(" • ")}` : "",
+      profile?.dislikes?.length ? `🚫 ${profile.dislikes.slice(0, 2).join(" • ")}` : "",
+      profile?.habits?.length ? `🔁 ${profile.habits.slice(0, 2).join(" • ")}` : "",
+    ].filter(Boolean).map((line) => `<div class="sim-chip">${line}</div>`).join("");
 
     const relationships = getTopRelationshipsForSim(state.relationships, state.sims, sim.id, 5);
-    const friends = relationships.filter((entry) => entry.value > 0).slice(0, 3);
-    const rivals = [...relationships].sort((a, b) => a.value - b.value).filter((entry) => entry.value < 0).slice(0, 3);
+    const friend = relationships.find((entry) => entry.value > 0);
+    const rival = [...relationships].sort((a, b) => a.value - b.value).find((entry) => entry.value < 0);
     const nameFor = (simId: string) => state.sims.find((candidate) => candidate.id === simId)?.name ?? simId;
-
-    const relationshipHtml = `
-      <div class="sim-relationships">
-        <strong>Social / Relationships</strong>
-        <div><em>Top Friends</em></div>
-        <ul>${friends.length > 0 ? friends.map((entry) => `<li>${nameFor(entry.simId)}: ${entry.value}</li>`).join("") : "<li>None yet</li>"}</ul>
-        <div><em>Top Rivals</em></div>
-        <ul>${rivals.length > 0 ? rivals.map((entry) => `<li>${nameFor(entry.simId)}: ${entry.value}</li>`).join("") : "<li>None yet</li>"}</ul>
-      </div>
-    `;
-
-    const profile = sim.profile;
-    const profileHtml = profile
-      ? `<div class="sim-profile"><strong>Profile</strong>
-          ${profile.personality ? `<div>${profile.personality}</div>` : ""}
-          ${profile.background ? `<div><em>Background:</em> ${profile.background}</div>` : ""}
-          ${profile.likes?.length ? `<div><em>Likes:</em> ${profile.likes.join(", ")}</div>` : ""}
-          ${profile.dislikes?.length ? `<div><em>Dislikes:</em> ${profile.dislikes.join(", ")}</div>` : ""}
-          ${profile.habits?.length ? `<div><em>Habits:</em> ${profile.habits.join(", ")}</div>` : ""}
-        </div>`
-      : "";
 
     const needsBars = NEEDS.map((need) => {
       const value = Math.round(sim.needs[need]);
@@ -243,43 +211,52 @@ export class DashboardController {
       </div>`;
     }).join("");
 
-    // Conversation transcript
-    let convoHtml = "";
+    const activityItems: string[] = [];
+    activityItems.push(`<div class="activity-item"><span class="activity-tag">Now</span><span>${taskLabel} · ${sim.brain.thought}</span></div>`);
+
+    if (friend) activityItems.push(`<div class="activity-item"><span class="activity-tag">Bond</span><span>Closest friend: ${nameFor(friend.simId)} (${friend.value})</span></div>`);
+    if (rival) activityItems.push(`<div class="activity-item"><span class="activity-tag">Friction</span><span>Top rival: ${nameFor(rival.simId)} (${rival.value})</span></div>`);
+
     if (this.conversationSystem) {
-      const activeConvo = this.conversationSystem.getActiveConversation(sim.id);
-      const recentConvo = activeConvo ?? this.conversationSystem.getRecentConversation(sim.id);
-      if (recentConvo && recentConvo.exchanges.length > 0) {
-        const isLive = !!activeConvo;
-        const header = isLive ? "💬 Conversation (live)" : "💬 Last Conversation";
-        const nameFor = (id: string) => state.sims.find((s) => s.id === id)?.name ?? id;
-        const lines = recentConvo.exchanges.map((ex) => {
-          const isSelf = ex.speakerId === sim.id;
-          return `<div class="convo-line ${isSelf ? "convo-self" : "convo-other"}">
-            <strong>${nameFor(ex.speakerId)}:</strong> ${ex.text}
-          </div>`;
-        }).join("");
-        convoHtml = `<div class="sim-conversation ${isLive ? "convo-live" : ""}">
-          <div class="convo-header">${header}</div>
-          ${lines}
-        </div>`;
+      const convo = this.conversationSystem.getActiveConversation(sim.id) ?? this.conversationSystem.getRecentConversation(sim.id);
+      if (convo?.exchanges?.length) {
+        const recent = convo.exchanges.slice(-4);
+        for (const ex of recent) {
+          activityItems.push(`<div class="activity-item"><span class="activity-tag">💬</span><span><strong>${nameFor(ex.speakerId)}:</strong> ${ex.text}</span></div>`);
+        }
       }
     }
+
+    if (this.llmBrain) {
+      const aiState = this.llmBrain.getSimAIState(sim.id);
+      for (const mem of aiState.memory.slice(-4).reverse()) {
+        activityItems.push(`<div class="activity-item"><span class="activity-tag">${mem.summary ? "Σ" : mem.type.slice(0, 1).toUpperCase()}</span><span>${mem.text}</span></div>`);
+      }
+    }
+
+    const activityHtml = activityItems.slice(0, 10).join("");
 
     return `
       <div class="needs-bars">${needsBars}</div>
       <div class="sim-info">
         <div class="sim-info-name">${sim.name} ${llmBadge}</div>
-        <div class="sim-info-trait">${trait?.label ?? sim.traitId}</div>
+        <div class="sim-info-trait">${trait?.label ?? sim.traitId}${profile?.aspiration ? ` · 🎯 ${profile.aspiration}` : ""}</div>
         <div class="sim-info-thought">"${sim.brain.thought}"</div>
         <div class="sim-info-row">
           <span class="sim-info-action">${taskLabel}</span>
           <button class="chat-btn-big" data-sim-id="${sim.id}" data-sim-name="${sim.name}">💬 Chat</button>
         </div>
-        ${profileHtml}
-        ${relationshipHtml}
-        ${whyHtml}
-        ${memoryHtml}
-        ${convoHtml}
+        <div class="sim-main-row">
+          <div class="sim-meta">
+            ${profile?.background ? `<div class="sim-meta-line"><strong>Background:</strong> ${profile.background}</div>` : ""}
+            ${profile?.personality ? `<div class="sim-meta-line"><strong>Personality:</strong> ${profile.personality}</div>` : ""}
+            <div class="sim-chip-row">${profileChips || "<div class='sim-chip'>No profile traits yet</div>"}</div>
+          </div>
+          <div class="activity-tray">
+            <div class="activity-header">Activity Feed</div>
+            <div class="activity-scroll">${activityHtml}</div>
+          </div>
+        </div>
       </div>
     `;
   }
