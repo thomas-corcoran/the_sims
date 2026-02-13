@@ -149,7 +149,7 @@ export class DashboardController {
     const taskLabel = sim.brain.task ? `${sim.brain.task.kind} (${sim.brain.task.stage})` : "idle";
 
     const llmBadge = sim.brain.aiMode === "llm"
-      ? ` | <span class="llm-badge llm-${sim.brain.llmStatus}">${sim.brain.llmStatus === "thinking" ? "thinking..." : sim.brain.llmStatus === "error" ? "error" : "LLM"}</span>`
+      ? `<span class="llm-badge llm-${sim.brain.llmStatus}">${sim.brain.llmStatus === "thinking" ? "thinking..." : sim.brain.llmStatus === "error" ? "error" : "LLM"}</span>`
       : "";
 
     const needs = NEEDS.map((need) => {
@@ -199,8 +199,14 @@ export class DashboardController {
     `;
 
     return `
-      <div class="sim-header">${sim.name}</div>
-      <div class="sim-subtitle">Trait: ${trait?.label ?? sim.traitId} | Mood: ${sim.mood} | Task: ${taskLabel}${llmBadge}</div>
+      <div class="sim-hero">
+        <div class="sim-avatar">${sim.name.slice(0, 1).toUpperCase()}</div>
+        <div>
+          <div class="sim-header">${sim.name}</div>
+          <div class="sim-subtitle">Trait: ${trait?.label ?? sim.traitId}</div>
+          <div class="sim-meta-row"><span class="sim-chip">Mood: ${sim.mood}</span><span class="sim-chip">Task: ${taskLabel}</span>${llmBadge}</div>
+        </div>
+      </div>
       ${needs}
       <div class="sim-thought"><strong>Thought:</strong> ${sim.brain.thought}</div>
       ${whyHtml}

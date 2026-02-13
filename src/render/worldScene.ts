@@ -10,7 +10,13 @@ interface ObjectView {
 
 interface SimView {
   shadow: Phaser.GameObjects.Ellipse;
-  body: Phaser.GameObjects.Arc;
+  selectionRing: Phaser.GameObjects.Arc;
+  torso: Phaser.GameObjects.Ellipse;
+  head: Phaser.GameObjects.Arc;
+  eyeLeft: Phaser.GameObjects.Arc;
+  eyeRight: Phaser.GameObjects.Arc;
+  nameBadge: Phaser.GameObjects.Arc;
+  nameBadgeText: Phaser.GameObjects.Text;
   label: Phaser.GameObjects.Text;
 }
 
@@ -113,11 +119,35 @@ export class WorldScene extends Phaser.Scene {
 
   private createSimViews(): void {
     for (const sim of this.engine.getState().sims) {
-      const shadow = this.add.ellipse(sim.x, sim.y + sim.radius + 5, sim.radius * 1.7, 8, 0x2a1d12, 0.28);
-      const body = this.add.circle(sim.x, sim.y, sim.radius, Number.parseInt(sim.color.replace("#", "0x"), 16), 1);
-      body.setStrokeStyle(2, 0x181d22, 0.55);
+      const simColor = Number.parseInt(sim.color.replace("#", "0x"), 16);
+      const initial = sim.name.slice(0, 1).toUpperCase();
+
+      const shadow = this.add.ellipse(sim.x, sim.y + sim.radius + 6, sim.radius * 1.9, 8, 0x2a1d12, 0.26);
+      const selectionRing = this.add.circle(sim.x, sim.y, sim.radius + 5, 0xfff3d2, 0).setStrokeStyle(3, 0xfff3d2, 0);
+      const torso = this.add.ellipse(sim.x, sim.y + sim.radius * 0.18, sim.radius * 1.45, sim.radius * 1.5, simColor, 1);
+      torso.setStrokeStyle(2, 0x202831, 0.55);
+      const head = this.add.circle(sim.x, sim.y - sim.radius * 0.52, sim.radius * 0.58, 0xf7dfc4, 1);
+      head.setStrokeStyle(2, 0x202831, 0.4);
+
+      const eyeOffset = sim.radius * 0.18;
+      const eyeLeft = this.add.circle(sim.x - eyeOffset, sim.y - sim.radius * 0.56, 1.3, 0x2a1f17, 0.8);
+      const eyeRight = this.add.circle(sim.x + eyeOffset, sim.y - sim.radius * 0.56, 1.3, 0x2a1f17, 0.8);
+
+      const nameBadge = this.add.circle(sim.x + sim.radius * 0.58, sim.y - sim.radius * 0.08, sim.radius * 0.34, 0x0d1824, 0.85);
+      nameBadge.setStrokeStyle(1, 0xffecd0, 0.65);
+      const nameBadgeText = this.add
+        .text(sim.x + sim.radius * 0.58, sim.y - sim.radius * 0.08, initial, {
+          fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
+          fontSize: "15px",
+          fontStyle: "700",
+          color: "#fff2dc",
+        })
+        .setScale(0.52)
+        .setOrigin(0.5, 0.5)
+        .setResolution(2);
+
       const label = this.add
-        .text(sim.x, sim.y - sim.radius - 8, sim.name, {
+        .text(sim.x, sim.y - sim.radius - 12, sim.name, {
           fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
           fontSize: "17px",
           fontStyle: "700",
@@ -126,7 +156,8 @@ export class WorldScene extends Phaser.Scene {
         .setScale(0.55)
         .setOrigin(0.5, 1)
         .setResolution(2);
-      this.simViews.set(sim.id, { shadow, body, label });
+
+      this.simViews.set(sim.id, { shadow, selectionRing, torso, head, eyeLeft, eyeRight, nameBadge, nameBadgeText, label });
     }
   }
 
@@ -189,14 +220,24 @@ export class WorldScene extends Phaser.Scene {
   private syncSimView(sim: SimAgent, isSelected: boolean): void {
     const view = this.simViews.get(sim.id);
     if (!view) return;
-    view.shadow.setPosition(sim.x, sim.y + sim.radius + 5);
-    view.body.setPosition(sim.x, sim.y);
-    view.label.setPosition(sim.x, sim.y - sim.radius - 8);
+
+    const eyeOffset = sim.radius * 0.18;
+    view.shadow.setPosition(sim.x, sim.y + sim.radius + 6);
+    view.selectionRing.setPosition(sim.x, sim.y);
+    view.torso.setPosition(sim.x, sim.y + sim.radius * 0.18);
+    view.head.setPosition(sim.x, sim.y - sim.radius * 0.52);
+    view.eyeLeft.setPosition(sim.x - eyeOffset, sim.y - sim.radius * 0.56);
+    view.eyeRight.setPosition(sim.x + eyeOffset, sim.y - sim.radius * 0.56);
+    view.nameBadge.setPosition(sim.x + sim.radius * 0.58, sim.y - sim.radius * 0.08);
+    view.nameBadgeText.setPosition(sim.x + sim.radius * 0.58, sim.y - sim.radius * 0.08);
+    view.label.setPosition(sim.x, sim.y - sim.radius - 12);
 
     if (isSelected) {
-      view.body.setStrokeStyle(4, 0xfff3d2, 1);
+      view.selectionRing.setStrokeStyle(3, 0xfff3d2, 1);
+      view.torso.setStrokeStyle(3, 0x181d22, 0.8);
     } else {
-      view.body.setStrokeStyle(2, 0x181d22, 0.55);
+      view.selectionRing.setStrokeStyle(3, 0xfff3d2, 0);
+      view.torso.setStrokeStyle(2, 0x202831, 0.55);
     }
   }
 
