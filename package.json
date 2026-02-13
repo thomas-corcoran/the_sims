@@ -7,7 +7,18 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev:api": "npm run dev --workspace @agentsims/api",
+    "dev:worker": "npm run dev --workspace @agentsims/worker",
+    "dev:services": "npm run dev:api & npm run dev:worker",
+    "db:generate": "npm run prisma:generate --workspace @agentsims/db",
+    "db:migrate": "npm run prisma:migrate --workspace @agentsims/db",
+    "db:studio": "npm run prisma:studio --workspace @agentsims/db",
+    "infra:up": "docker compose -f docker-compose.local.yml up -d",
+    "infra:down": "docker compose -f docker-compose.local.yml down",
+    "infra:logs": "docker compose -f docker-compose.local.yml logs -f"
   },
   "keywords": [],
   "author": "",
@@ -23,6 +34,11 @@
     "@types/easystarjs": "^0.1.29",
     "@types/node": "^25.2.3",
     "typescript": "^5.9.3",
-    "vite": "^7.3.1"
-  }
+    "vite": "^7.3.1",
+    "vitest": "^4.0.18"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ]
 }
