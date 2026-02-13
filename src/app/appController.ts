@@ -65,9 +65,14 @@ export class AppController {
     this.conversationSystem.setEventCallback((text: string) => {
       this.engine.getAddEventFn()(text);
     });
+    this.conversationSystem.setRelationshipAdjuster((simAId, simBId, delta, reason) =>
+      this.engine.adjustRelationship(simAId, simBId, delta, reason)
+    );
 
     // Connect brain to engine
     this.engine.setAIBrain((simId: string) => this.llmBrain.decideAction(simId));
+    this.engine.setAIHealthGetter(() => this.aiService.getHealth());
+    this.engine.setLLMThinkIntervalMultiplier(savedConfig.thinkIntervalMultiplier ?? 1);
     this.engine.setConversationStarter((simA: string, simB: string, msg?: string) =>
       this.conversationSystem.startConversation(simA, simB, msg)
     );
@@ -92,6 +97,9 @@ export class AppController {
       },
       updateAIConfig: (config: Partial<AIConfig>) => {
         this.aiService.updateConfig(config);
+        if (typeof config.thinkIntervalMultiplier === "number") {
+          this.engine.setLLMThinkIntervalMultiplier(config.thinkIntervalMultiplier);
+        }
         this.saveAIConfig();
       },
     });

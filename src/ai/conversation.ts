@@ -1,6 +1,6 @@
 import type { WorldState } from "../sim/types";
 import type { AIService } from "./aiService";
-import type { ActiveConversation, ConversationExchange, LLMMessage } from "./types";
+import type { ActiveConversation, LLMMessage } from "./types";
 import { getPersonalityPrompt } from "./personalities";
 import type { LLMBrain } from "./llmBrain";
 
@@ -10,6 +10,7 @@ export class ConversationSystem {
   private readonly conversations: ActiveConversation[] = [];
   private worldStateGetter: (() => WorldState) | null = null;
   private eventCallback: ((text: string) => void) | null = null;
+  private relationshipAdjuster: ((simAId: string, simBId: string, delta: number, reason?: string) => number) | null = null;
 
   constructor(aiService: AIService, brain: LLMBrain) {
     this.aiService = aiService;
@@ -22,6 +23,10 @@ export class ConversationSystem {
 
   setEventCallback(callback: (text: string) => void): void {
     this.eventCallback = callback;
+  }
+
+  setRelationshipAdjuster(adjuster: (simAId: string, simBId: string, delta: number, reason?: string) => number): void {
+    this.relationshipAdjuster = adjuster;
   }
 
   getActiveConversation(simId: string): ActiveConversation | undefined {
@@ -63,8 +68,8 @@ export class ConversationSystem {
     if (opening) {
       conversation.exchanges.push({ speakerId: simAId, speakerName: simA.name, text: opening });
       this.emitDialogue(simA.name, simB.name, opening);
-      this.brain.addMemory(simAId, `Said to ${simB.name}: "${opening}"`);
-      this.brain.addMemory(simBId, `${simA.name} said to me: "${opening}"`);
+      this.brain.addMemory(simAId, `Said to ${simB.name}: "${opening}"`, "conversation");
+      this.brain.addMemory(simBId, `${simA.name} said to me: "${opening}"`, "conversation");
       conversation.pendingTurn = simBId;
     }
 
@@ -102,14 +107,16 @@ export class ConversationSystem {
 
       conversation.exchanges.push({ speakerId: currentSimId, speakerName: currentSim.name, text: line });
       this.emitDialogue(currentSim.name, otherSim.name, line);
-      this.brain.addMemory(currentSimId, `Said to ${otherSim.name}: "${line}"`);
-      this.brain.addMemory(otherSimId, `${currentSim.name} said to me: "${line}"`);
+      this.brain.addMemory(currentSimId, `Said to ${otherSim.name}: "${line}"`, "conversation");
+      this.brain.addMemory(otherSimId, `${currentSim.name} said to me: "${line}"`, "conversation");
 
       conversation.pendingTurn = otherSimId;
 
       // Small delay between exchanges
       await this.delay(800);
     }
+
+    this.applyRelationshipOutcome(conversation);
 
     // Clean up finished conversation
     const idx = this.conversations.indexOf(conversation);
@@ -118,7 +125,7 @@ export class ConversationSystem {
   }
 
   private async generateLine(
-    simId: string,
+    _simId: string,
     simName: string,
     traitId: string,
     otherName: string,
@@ -153,14 +160,54 @@ Respond with ONLY your dialogue line. No quotes, no name prefix, no JSON. Just w
       line = line.replace(new RegExp(`^${simName}:\\s*`, "i"), "");
       line = line.replace(/^["']|["']$/g, "");
 
-      // Use memory for the sim
-      const _aiState = this.brain.getSimAIState(simId);
-
       return line || null;
     } catch (error) {
       console.warn(`[Conversation] Error generating line for ${simName}:`, error);
       return null;
     }
+  }
+
+  private applyRelationshipOutcome(conversation: ActiveConversation): void {
+    if (!this.relationshipAdjuster || conversation.exchanges.length === 0) {
+      return;
+    }
+
+    const sentimentScore = this.scoreSentiment(conversation.exchanges.map((exchange) => exchange.text));
+    const completionBonus = conversation.exchanges.length >= conversation.maxExchanges ? 2 : 0;
+
+    let delta = 0;
+    if (sentimentScore > 0) {
+      delta = Math.min(8, sentimentScore) + completionBonus;
+    } else if (sentimentScore < 0) {
+      delta = -Math.min(8, Math.abs(sentimentScore)) - completionBonus;
+    } else if (completionBonus > 0) {
+      delta = 1;
+    }
+
+    if (delta !== 0) {
+      const next = this.relationshipAdjuster(conversation.simA, conversation.simB, delta, `conversation sentiment ${sentimentScore}`);
+      const worldState = this.worldStateGetter?.();
+      const simAName = worldState?.sims.find((s) => s.id === conversation.simA)?.name ?? conversation.simA;
+      const simBName = worldState?.sims.find((s) => s.id === conversation.simB)?.name ?? conversation.simB;
+      this.brain.addMemory(conversation.simA, `Relationship with ${simBName} shifted by ${delta} (now ${next}).`, "relationship");
+      this.brain.addMemory(conversation.simB, `Relationship with ${simAName} shifted by ${delta} (now ${next}).`, "relationship");
+    }
+  }
+
+  private scoreSentiment(lines: string[]): number {
+    const positiveWords = ["thanks", "great", "love", "awesome", "nice", "happy", "good", "fun", "amazing", "cool"];
+    const negativeWords = ["hate", "annoy", "bad", "angry", "upset", "awful", "worst", "boring", "stupid", "sorry"];
+
+    let score = 0;
+    for (const line of lines) {
+      const words = line.toLowerCase().match(/[a-z']+/g) ?? [];
+      for (const word of words) {
+        if (positiveWords.some((token) => word.includes(token))) score += 1;
+        if (negativeWords.some((token) => word.includes(token))) score -= 1;
+      }
+    }
+
+    return score;
   }
 
   private emitDialogue(speakerName: string, listenerName: string, text: string): void {

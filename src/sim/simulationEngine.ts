@@ -34,8 +34,20 @@ import type {
   WorldState,
 } from "./types";
 import { clamp, createSeededRng, distance, pickRandom, randomBetween, round2 } from "./utils";
+import {
+  adjustRelationshipValue,
+  getRelationshipValue,
+  getTopRelationshipsForSim,
+  initializeRelationships,
+} from "./relationships";
 
 import type { LLMDecision } from "../ai/types";
+
+interface AIHealthSnapshot {
+  degraded: boolean;
+  pausedUntilMs: number;
+  breakerLevel: number;
+}
 
 const TRAIT_MAP: Record<string, TraitDefinition> = Object.fromEntries(TRAITS.map((trait) => [trait.id, trait]));
 
@@ -59,6 +71,14 @@ export class SimulationEngine {
 
   private llmRethinkIntervalMs = 8000;
 
+  private llmThinkIntervalMultiplier = 1;
+
+  private aiHealthGetter: (() => AIHealthSnapshot) | null = null;
+
+  private lastLLMErrorSignature = "";
+
+  private lastLLMErrorAtMs = 0;
+
   private readonly pathfinder = new GridPathfinder(WORLD_WIDTH, WORLD_HEIGHT, PATH_CELL_SIZE, ROOMS);
 
   private state: WorldState = this.createInitialState();
@@ -79,8 +99,37 @@ export class SimulationEngine {
     return this.aiMode;
   }
 
+  getRelationship(simAId: string, simBId: string): number {
+    return getRelationshipValue(this.state.relationships, simAId, simBId);
+  }
+
+  adjustRelationship(simAId: string, simBId: string, delta: number, reason?: string): number {
+    const next = adjustRelationshipValue(this.state.relationships, simAId, simBId, delta);
+    if (simAId !== simBId && delta !== 0) {
+      const simA = this.getSimById(simAId);
+      const simB = this.getSimById(simBId);
+      const pairLabel = simA && simB ? `${simA.name} ↔ ${simB.name}` : `${simAId} ↔ ${simBId}`;
+      const signed = delta > 0 ? `+${Math.round(delta)}` : `${Math.round(delta)}`;
+      this.addEvent(`🤝 Relationship ${pairLabel}: ${signed} → ${next}${reason ? ` (${reason})` : ""}`);
+      this.notify();
+    }
+    return next;
+  }
+
+  getTopRelationships(simId: string, limit: number): Array<{ simId: string; value: number }> {
+    return getTopRelationshipsForSim(this.state.relationships, this.state.sims, simId, limit);
+  }
+
   setAIBrain(brain: AIBrainFn | null): void {
     this.aiBrain = brain;
+  }
+
+  setAIHealthGetter(getter: (() => AIHealthSnapshot) | null): void {
+    this.aiHealthGetter = getter;
+  }
+
+  setLLMThinkIntervalMultiplier(multiplier: number): void {
+    this.llmThinkIntervalMultiplier = Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1;
   }
 
   setConversationStarter(starter: ConversationStartFn | null): void {
@@ -198,6 +247,7 @@ export class SimulationEngine {
   }
 
   private createInitialState(): WorldState {
+    const sims = this.createSims();
     return {
       coordinateSystem: "Origin at top-left; +x moves right; +y moves downward.",
       mode: "menu",
@@ -205,7 +255,7 @@ export class SimulationEngine {
       simTimeMs: 0,
       rooms: ROOMS,
       objects: OBJECTS.map((object) => ({ ...object, occupiedBy: null })),
-      sims: this.createSims(),
+      sims,
       selectedSimId: "sim-1",
       events: [
         {
@@ -214,6 +264,7 @@ export class SimulationEngine {
           atMs: 0,
         },
       ],
+      relationships: initializeRelationships(sims),
     };
   }
 
@@ -304,7 +355,9 @@ export class SimulationEngine {
   private updateSim(sim: SimAgent, dtSeconds: number): void {
     this.decayNeeds(sim, dtSeconds);
     if (!sim.brain.task || sim.brain.rethinkMs <= 0 || this.shouldInterruptForEmergency(sim)) {
-      if (this.aiMode === "llm" && this.aiBrain && !this.pendingLLMSims.has(sim.id)) {
+      const health = this.aiHealthGetter?.();
+      const breakerActive = (health?.pausedUntilMs ?? 0) > 0;
+      if (this.aiMode === "llm" && this.aiBrain && !this.pendingLLMSims.has(sim.id) && !breakerActive) {
         this.requestLLMDecision(sim);
       }
       // Always fall back to classic if no LLM task yet or in classic mode
@@ -373,6 +426,22 @@ export class SimulationEngine {
     this.addEvent(`${sim.name}: ${label}`);
   }
 
+  private withMotiveTag(sim: SimAgent, kind: AgentTask["kind"], needKey: NeedKey, thought: string, targetSimId?: string): string {
+    if (thought.startsWith("[")) return thought;
+
+    if (kind === "use_object") {
+      return `[Need: ${NEED_CONFIG[needKey].label}] ${thought}`;
+    }
+
+    if (kind === "talk") {
+      const relation = targetSimId ? this.getRelationship(sim.id, targetSimId) : 0;
+      const socialLabel = relation <= -20 ? "Rivalry" : relation >= 20 ? "Friendship" : "Social";
+      return `[Social: ${socialLabel}] ${thought}`;
+    }
+
+    return `[Avoidance] ${thought}`;
+  }
+
   private assignTask(sim: SimAgent): void {
     const candidates: Array<{
       kind: "use_object" | "talk" | "wander";
@@ -397,7 +466,7 @@ export class SimulationEngine {
           needKey: "social",
           targetSimId: partner.id,
           score: baseScore - distance(sim, partner) * 0.09,
-          thought: `I should check in with ${partner.name}.`,
+          thought: this.withMotiveTag(sim, "talk", "social", `talking to ${partner.name}`, partner.id),
         });
         continue;
       }
@@ -419,7 +488,7 @@ export class SimulationEngine {
         needKey: need,
         targetObjectId: target.id,
         score: baseScore + urgencyBoost - travelPenalty - occupancyPenalty,
-        thought: `Need ${NEED_CONFIG[need].label.toLowerCase()}. Heading to ${target.label}.`,
+        thought: this.withMotiveTag(sim, "use_object", need, `heading to ${target.label}`),
       });
     }
 
@@ -427,7 +496,7 @@ export class SimulationEngine {
       kind: "wander",
       needKey: "fun",
       score: 6 + (100 - sim.needs.fun) * 0.18,
-      thought: "Roaming around for new stimuli.",
+      thought: this.withMotiveTag(sim, "wander", "fun", "wandering to cool off"),
     });
     candidates.sort((a, b) => b.score - a.score);
     const top = candidates[0];
@@ -438,7 +507,7 @@ export class SimulationEngine {
         kind: "wander",
         needKey: "fun",
         stage: "routing",
-        thought: "Looking for something interesting...",
+        thought: this.withMotiveTag(sim, "wander", "fun", "wandering to cool off"),
         destination,
         remainingMs: randomBetween(this.rng, 2200, 4500),
         waypoints: [destination],
@@ -447,7 +516,7 @@ export class SimulationEngine {
       sim.brain.task = wanderTask;
       sim.brain.thought = wanderTask.thought;
       sim.brain.rethinkMs = randomBetween(this.rng, 1000, 2200);
-      this.announceTask(sim, "wandering to self-regulate.");
+      this.announceTask(sim, wanderTask.thought);
       this.planRoute(sim, wanderTask, destination);
       return;
     }
@@ -471,7 +540,7 @@ export class SimulationEngine {
       sim.brain.task = task;
       sim.brain.thought = task.thought;
       sim.brain.rethinkMs = randomBetween(this.rng, 1400, 2500);
-      this.announceTask(sim, `starting a chat with ${partner.name}.`);
+      this.announceTask(sim, task.thought);
       return;
     }
 
@@ -494,9 +563,17 @@ export class SimulationEngine {
       sim.brain.task = task;
       sim.brain.thought = task.thought;
       sim.brain.rethinkMs = randomBetween(this.rng, 1200, 2200);
-      this.announceTask(sim, top.thought.replace("Need ", "").replace("Heading to ", "heading to "));
+      this.announceTask(sim, task.thought);
       this.planRoute(sim, task, targetObject);
     }
+  }
+
+  private effectiveLLMRethinkMs(): number {
+    const health = this.aiHealthGetter?.();
+    const base = this.llmRethinkIntervalMs * this.llmThinkIntervalMultiplier;
+    if (!health?.degraded) return base;
+    const degradedFactor = health.pausedUntilMs > 0 ? 3 : 2;
+    return Math.round(base * degradedFactor);
   }
 
   private requestLLMDecision(sim: SimAgent): void {
@@ -518,38 +595,40 @@ export class SimulationEngine {
         const targetObject = this.getObjectById(decision.targetObjectId);
         if (!targetObject) return;
         const needKey = this.objectTypeToNeed(targetObject.type);
+        const taggedThought = this.withMotiveTag(sim, "use_object", needKey, decision.thought || `heading to ${targetObject.label}`);
         const task: UseObjectTask = {
           kind: "use_object",
           needKey,
           stage: "routing",
-          thought: decision.thought,
+          thought: taggedThought,
           targetObjectId: targetObject.id,
           remainingMs: randomBetween(this.rng, 5000, 9000),
           waypoints: [{ x: targetObject.x, y: targetObject.y }],
           waypointIndex: 0,
         };
         sim.brain.task = task;
-        sim.brain.thought = decision.thought;
-        sim.brain.rethinkMs = this.llmRethinkIntervalMs;
-        this.announceTask(sim, `🤖 ${decision.thought}`);
+        sim.brain.thought = taggedThought;
+        sim.brain.rethinkMs = this.effectiveLLMRethinkMs();
+        this.announceTask(sim, `🤖 ${taggedThought}`);
         this.planRoute(sim, task, targetObject);
       } else if (decision.action === "talk" && decision.targetSimId) {
         const partner = this.getSimById(decision.targetSimId);
         if (!partner) return;
+        const taggedThought = this.withMotiveTag(sim, "talk", "social", decision.thought || `talking to ${partner.name}`, partner.id);
         const task: TalkTask = {
           kind: "talk",
           needKey: "social",
           stage: "moving",
-          thought: decision.thought,
+          thought: taggedThought,
           targetSimId: partner.id,
           remainingMs: randomBetween(this.rng, 3500, 6500),
           waypoints: [],
           waypointIndex: 0,
         };
         sim.brain.task = task;
-        sim.brain.thought = decision.thought;
-        sim.brain.rethinkMs = this.llmRethinkIntervalMs;
-        this.announceTask(sim, `🤖 ${decision.thought}`);
+        sim.brain.thought = taggedThought;
+        sim.brain.rethinkMs = this.effectiveLLMRethinkMs();
+        this.announceTask(sim, `🤖 ${taggedThought}`);
 
         // Start a conversation if we have a conversation system
         if (this.conversationStarter) {
@@ -558,20 +637,21 @@ export class SimulationEngine {
       } else {
         // wander
         const destination = this.randomWalkablePoint();
+        const taggedThought = this.withMotiveTag(sim, "wander", "fun", decision.thought || "wandering to cool off");
         const task: WanderTask = {
           kind: "wander",
           needKey: "fun",
           stage: "routing",
-          thought: decision.thought,
+          thought: taggedThought,
           destination,
           remainingMs: randomBetween(this.rng, 2200, 4500),
           waypoints: [destination],
           waypointIndex: 0,
         };
         sim.brain.task = task;
-        sim.brain.thought = decision.thought;
-        sim.brain.rethinkMs = this.llmRethinkIntervalMs;
-        this.announceTask(sim, `🤖 ${decision.thought}`);
+        sim.brain.thought = taggedThought;
+        sim.brain.rethinkMs = this.effectiveLLMRethinkMs();
+        this.announceTask(sim, `🤖 ${taggedThought}`);
         this.planRoute(sim, task, destination);
       }
 
@@ -580,6 +660,14 @@ export class SimulationEngine {
       console.warn(`[Engine] LLM decision failed for ${sim.id}:`, error);
       this.pendingLLMSims.delete(sim.id);
       sim.brain.llmStatus = "error";
+
+      const signature = error instanceof Error ? error.message.slice(0, 180) : String(error).slice(0, 180);
+      const now = Date.now();
+      if (signature !== this.lastLLMErrorSignature || now - this.lastLLMErrorAtMs > 15000) {
+        this.addEvent(`⚠️ LLM degraded: ${signature}`);
+        this.lastLLMErrorSignature = signature;
+        this.lastLLMErrorAtMs = now;
+      }
     });
   }
 
@@ -597,7 +685,11 @@ export class SimulationEngine {
   private findClosestSocialTarget(sim: SimAgent): SimAgent | undefined {
     return this.state.sims
       .filter((candidate) => candidate.id !== sim.id)
-      .sort((a, b) => distance(sim, a) - distance(sim, b))[0];
+      .sort((a, b) => {
+        const scoreA = distance(sim, a) - this.getRelationship(sim.id, a.id) * 0.8;
+        const scoreB = distance(sim, b) - this.getRelationship(sim.id, b.id) * 0.8;
+        return scoreA - scoreB;
+      })[0];
   }
 
   private findBestObject(sim: SimAgent, type: WorldObject["type"]): WorldObject | undefined {
@@ -647,7 +739,7 @@ export class SimulationEngine {
       if (arrived) {
         target.occupiedBy = sim.id;
         task.stage = "performing";
-        sim.brain.thought = `Using ${target.label} for ${NEED_CONFIG[task.needKey].label.toLowerCase()}.`;
+        sim.brain.thought = this.withMotiveTag(sim, "use_object", task.needKey, `using ${target.label}`);
       }
       return;
     }
@@ -686,7 +778,7 @@ export class SimulationEngine {
       const arrived = this.moveSimToward(sim, partner, dtSeconds, sim.radius + partner.radius + 18);
       if (arrived) {
         task.stage = "performing";
-        sim.brain.thought = `Talking with ${partner.name}.`;
+        sim.brain.thought = this.withMotiveTag(sim, "talk", "social", `talking to ${partner.name}`, partner.id);
       }
       return;
     }

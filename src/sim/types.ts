@@ -1,3 +1,5 @@
+import type { RelationshipMap } from "./relationships";
+
 export type NeedKey = "hunger" | "energy" | "hygiene" | "fun" | "social" | "bladder";
 
 export type ObjectType = "fridge" | "bed" | "shower" | "toilet" | "tv";
@@ -117,4 +119,5 @@ export interface WorldState {
   sims: SimAgent[];
   selectedSimId: string;
   events: SimulationEvent[];
+  relationships: RelationshipMap;
 }

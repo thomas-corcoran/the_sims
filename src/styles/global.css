@@ -260,6 +260,20 @@ h1 {
   font-size: 0.86rem;
 }
 
+.sim-why,
+.sim-memory,
+.sim-relationships {
+  margin-top: 8px;
+  font-size: 0.82rem;
+}
+
+.sim-why ul,
+.sim-memory ul,
+.sim-relationships ul {
+  margin: 4px 0 6px;
+  padding-left: 16px;
+}
+
 @media (max-width: 1080px) {
   .content {
     grid-template-columns: 1fr;
