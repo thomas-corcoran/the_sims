@@ -8,9 +8,11 @@ export class ConversationSystem {
   private readonly aiService: AIService;
   private readonly brain: LLMBrain;
   private readonly conversations: ActiveConversation[] = [];
+  private readonly recentlyCompleted: ActiveConversation[] = [];
   private worldStateGetter: (() => WorldState) | null = null;
   private eventCallback: ((text: string) => void) | null = null;
   private relationshipAdjuster: ((simAId: string, simBId: string, delta: number, reason?: string) => number) | null = null;
+  private moodBooster: ((simId: string, boost: number) => void) | null = null;
 
   constructor(aiService: AIService, brain: LLMBrain) {
     this.aiService = aiService;
@@ -29,8 +31,22 @@ export class ConversationSystem {
     this.relationshipAdjuster = adjuster;
   }
 
+  setMoodBooster(booster: (simId: string, boost: number) => void): void {
+    this.moodBooster = booster;
+  }
+
   getActiveConversation(simId: string): ActiveConversation | undefined {
     return this.conversations.find((c) => (c.simA === simId || c.simB === simId) && c.exchanges.length < c.maxExchanges);
+  }
+
+  /** Return all active (in-progress) conversations */
+  getActiveConversations(): ActiveConversation[] {
+    return this.conversations.filter((c) => c.exchanges.length < c.maxExchanges || c.resolving);
+  }
+
+  /** Return the last completed conversation involving simId (kept for transcript view) */
+  getRecentConversation(simId: string): ActiveConversation | undefined {
+    return this.recentlyCompleted.find((c) => c.simA === simId || c.simB === simId);
   }
 
   isInConversation(simId: string): boolean {
@@ -50,13 +66,11 @@ export class ConversationSystem {
     const simB = worldState.sims.find((s) => s.id === simBId);
     if (!simA || !simB) return;
 
-    const maxExchanges = 2 + Math.floor(Math.random() * 3); // 2-4 exchanges
-
     const conversation: ActiveConversation = {
       simA: simAId,
       simB: simBId,
       exchanges: [],
-      maxExchanges,
+      maxExchanges: 20, // hard safety cap
       pendingTurn: simAId,
       resolving: false,
     };
@@ -105,18 +119,30 @@ export class ConversationSystem {
 
       if (!line) break;
 
-      conversation.exchanges.push({ speakerId: currentSimId, speakerName: currentSim.name, text: line });
-      this.emitDialogue(currentSim.name, otherSim.name, line);
-      this.brain.addMemory(currentSimId, `Said to ${otherSim.name}: "${line}"`, "conversation");
-      this.brain.addMemory(otherSimId, `${currentSim.name} said to me: "${line}"`, "conversation");
+      // Check if the sim wants to end the conversation
+      const wantsToEnd = line.includes("[END]");
+      const cleanLine = line.replace(/\s*\[END\]\s*/g, "").trim();
+
+      if (cleanLine) {
+        conversation.exchanges.push({ speakerId: currentSimId, speakerName: currentSim.name, text: cleanLine });
+        this.emitDialogue(currentSim.name, otherSim.name, cleanLine);
+        this.brain.addMemory(currentSimId, `Said to ${otherSim.name}: "${cleanLine}"`, "conversation");
+        this.brain.addMemory(otherSimId, `${currentSim.name} said to me: "${cleanLine}"`, "conversation");
+      }
+
+      if (wantsToEnd) break;
 
       conversation.pendingTurn = otherSimId;
 
       // Small delay between exchanges
-      await this.delay(800);
+      await this.delay(1200);
     }
 
-    this.applyRelationshipOutcome(conversation);
+    await this.applyRelationshipOutcome(conversation);
+
+    // Save to recently completed (keep last 6)
+    this.recentlyCompleted.unshift({ ...conversation, resolving: false });
+    if (this.recentlyCompleted.length > 6) this.recentlyCompleted.length = 6;
 
     // Clean up finished conversation
     const idx = this.conversations.indexOf(conversation);
@@ -138,14 +164,16 @@ export class ConversationSystem {
         ? "Conversation so far:\n" + conversation.exchanges.map((e) => `${e.speakerName}: "${e.text}"`).join("\n")
         : "This is the start of the conversation.";
 
-      const isLast = conversation.exchanges.length >= conversation.maxExchanges - 1;
+      const exchangeCount = conversation.exchanges.length;
 
       const userContent = `You are having a conversation with ${otherName}.
 ${historyText}
 
-${isLast ? "This is the last line of the conversation. Wrap it up naturally." : "Continue the conversation naturally."}
+Continue the conversation naturally. If the conversation has reached a natural stopping point (goodbye, topic exhausted, awkward silence, you want to leave), end your line with [END].
 
-Respond with ONLY your dialogue line. No quotes, no name prefix, no JSON. Just what you say. Keep it under 20 words.`;
+${exchangeCount >= 6 ? "The conversation has been going on a while — consider wrapping up unless it's really engaging." : ""}
+
+Respond with ONLY your dialogue line. No quotes, no name prefix, no JSON. Just what you say. Keep it under 20 words. Append [END] if you want to end the conversation.`;
 
       const messages: LLMMessage[] = [
         { role: "system", content: systemPrompt },
@@ -167,47 +195,51 @@ Respond with ONLY your dialogue line. No quotes, no name prefix, no JSON. Just w
     }
   }
 
-  private applyRelationshipOutcome(conversation: ActiveConversation): void {
+  private async applyRelationshipOutcome(conversation: ActiveConversation): Promise<void> {
     if (!this.relationshipAdjuster || conversation.exchanges.length === 0) {
       return;
     }
 
-    const sentimentScore = this.scoreSentiment(conversation.exchanges.map((exchange) => exchange.text));
-    const completionBonus = conversation.exchanges.length >= conversation.maxExchanges ? 2 : 0;
+    const worldState = this.worldStateGetter?.();
+    const simAName = worldState?.sims.find((s) => s.id === conversation.simA)?.name ?? conversation.simA;
+    const simBName = worldState?.sims.find((s) => s.id === conversation.simB)?.name ?? conversation.simB;
 
+    // Ask the LLM to judge the conversation
     let delta = 0;
-    if (sentimentScore > 0) {
-      delta = Math.min(8, sentimentScore) + completionBonus;
-    } else if (sentimentScore < 0) {
-      delta = -Math.min(8, Math.abs(sentimentScore)) - completionBonus;
-    } else if (completionBonus > 0) {
-      delta = 1;
+    try {
+      const transcript = conversation.exchanges.map((e) => `${e.speakerName}: "${e.text}"`).join("\n");
+      const response = await this.aiService.complete({
+        messages: [
+          { role: "system", content: "You judge conversations between sims. Respond with ONLY a JSON object." },
+          { role: "user", content: `Rate this conversation between ${simAName} and ${simBName}:\n\n${transcript}\n\nRespond with ONLY: {"delta": number, "reason": "brief reason"}\n\ndelta should be between -10 and +10:\n- Positive = they bonded, had fun, connected\n- Negative = awkward, hostile, boring\n- Zero = neutral, forgettable` },
+        ],
+        temperature: 0.3,
+        max_tokens: 60,
+      });
+      const match = response.content.match(/\{[\s\S]*\}/);
+      if (match) {
+        const parsed = JSON.parse(match[0]);
+        if (typeof parsed.delta === "number") {
+          delta = Math.max(-10, Math.min(10, Math.round(parsed.delta)));
+        }
+      }
+    } catch {
+      // Fallback: small positive for completing a conversation
+      delta = conversation.exchanges.length >= 3 ? 2 : 1;
     }
 
     if (delta !== 0) {
-      const next = this.relationshipAdjuster(conversation.simA, conversation.simB, delta, `conversation sentiment ${sentimentScore}`);
-      const worldState = this.worldStateGetter?.();
-      const simAName = worldState?.sims.find((s) => s.id === conversation.simA)?.name ?? conversation.simA;
-      const simBName = worldState?.sims.find((s) => s.id === conversation.simB)?.name ?? conversation.simB;
+      const next = this.relationshipAdjuster(conversation.simA, conversation.simB, delta, `conversation`);
       this.brain.addMemory(conversation.simA, `Relationship with ${simBName} shifted by ${delta} (now ${next}).`, "relationship");
       this.brain.addMemory(conversation.simB, `Relationship with ${simAName} shifted by ${delta} (now ${next}).`, "relationship");
     }
-  }
 
-  private scoreSentiment(lines: string[]): number {
-    const positiveWords = ["thanks", "great", "love", "awesome", "nice", "happy", "good", "fun", "amazing", "cool"];
-    const negativeWords = ["hate", "annoy", "bad", "angry", "upset", "awful", "worst", "boring", "stupid", "sorry"];
-
-    let score = 0;
-    for (const line of lines) {
-      const words = line.toLowerCase().match(/[a-z']+/g) ?? [];
-      for (const word of words) {
-        if (positiveWords.some((token) => word.includes(token))) score += 1;
-        if (negativeWords.some((token) => word.includes(token))) score -= 1;
-      }
+    // Apply mood boost to both sims based on how the convo went
+    if (this.moodBooster) {
+      const moodDelta = delta * 1.5; // good convo = happy, bad convo = sad
+      this.moodBooster(conversation.simA, moodDelta);
+      this.moodBooster(conversation.simB, moodDelta);
     }
-
-    return score;
   }
 
   private emitDialogue(speakerName: string, listenerName: string, text: string): void {

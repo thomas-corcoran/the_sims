@@ -23,11 +23,11 @@ services:
     working_dir: /app
     volumes:
       - ./:/app
-    command: sh -c "npm install && npm run dev:api"
+    command: sh -c "npm install && npx prisma generate --schema=packages/db/prisma/schema.prisma && npm run dev:api"
     env_file:
       - apps/api/.env
     ports:
-      - "3000:3000"
+      - "3001:3000"
     depends_on:
       - postgres
       - redis

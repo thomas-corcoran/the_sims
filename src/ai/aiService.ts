@@ -35,6 +35,7 @@ export class AIService {
   private processing = false;
   private _totalRequests = 0;
   private _totalErrors = 0;
+  private _configured = false;
 
   private readonly maxRetries = 2;
   private readonly baseRetryDelayMs = 300;
@@ -57,8 +58,42 @@ export class AIService {
   private latestReason: string | null = null;
   private latestRetryCount = 0;
 
+  /** Backend API base URL */
+  private apiBaseUrl: string;
+
+  /** Resolves when backend status check completes */
+  readonly ready: Promise<void>;
+
   constructor(config: AIConfig) {
     this.config = { ...config };
+    // Derive backend URL: same origin in production, or explicit
+    this.apiBaseUrl = config.baseUrl || this.detectApiBase();
+    this.ready = this.checkBackendStatus();
+  }
+
+  private detectApiBase(): string {
+    // In dev, API is on port 3001
+    const loc = typeof window !== "undefined" ? window.location : null;
+    if (loc) {
+      // If frontend is on 4173, API is on 3001
+      if (loc.port === "4173") {
+        return `${loc.protocol}//${loc.hostname}:3001`;
+      }
+      return loc.origin;
+    }
+    return "http://localhost:3001";
+  }
+
+  private async checkBackendStatus(): Promise<void> {
+    try {
+      const res = await fetch(`${this.apiBaseUrl}/v1/llm/status`);
+      if (res.ok) {
+        const data = await res.json();
+        this._configured = data.configured === true;
+      }
+    } catch {
+      console.warn("[AIService] Could not reach backend LLM status endpoint");
+    }
   }
 
   get totalRequests(): number {
@@ -86,7 +121,7 @@ export class AIService {
   }
 
   isConfigured(): boolean {
-    return this.config.apiKey.length > 0;
+    return this._configured;
   }
 
   getHealth(): AIServiceHealth {
@@ -229,6 +264,8 @@ export class AIService {
     this.recentFailureTimestamps = [];
     this.latestReason = null;
     this.latestRetryCount = 0;
+    // Mark as configured on first success
+    this._configured = true;
   }
 
   private recordFailure(error: LLMAPIError): void {
@@ -277,39 +314,20 @@ export class AIService {
     return now < this.degradedUntilMs;
   }
 
+  /** All LLM calls go through the backend proxy now */
   private async fetchCompletion(request: LLMRequest): Promise<LLMResponse> {
-    if (this.config.provider === "gemini") {
-      return this.fetchGeminiCompletion(request);
-    }
-    return this.fetchOpenAICompletion(request);
-  }
-
-  private async fetchOpenAICompletion(request: LLMRequest): Promise<LLMResponse> {
-    const url = `${this.config.baseUrl}/chat/completions`;
-
-    const body = {
-      model: this.config.model,
-      messages: request.messages,
-      temperature: request.temperature ?? 0.8,
-      max_tokens: request.max_tokens ?? 300,
-    };
-
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${this.config.apiKey}`,
-    };
-
-    if (this.config.provider === "openrouter") {
-      headers["HTTP-Referer"] = window.location.origin;
-      headers["X-Title"] = "Agent Sims";
-    }
+    const url = `${this.apiBaseUrl}/v1/llm/complete`;
 
     let response: Response;
     try {
       response = await fetch(url, {
         method: "POST",
-        headers,
-        body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: request.messages,
+          temperature: request.temperature ?? 0.8,
+          max_tokens: request.max_tokens ?? 300,
+        }),
       });
     } catch (error) {
       throw new LLMAPIError(error instanceof Error ? error.message : String(error), { retryable: true });
@@ -325,76 +343,13 @@ export class AIService {
     }
 
     const data = await response.json();
-    const choice = data.choices?.[0];
-    if (!choice?.message?.content) {
+    if (!data.content) {
       throw new LLMAPIError("Empty LLM response", { retryable: false });
     }
 
     return {
-      content: choice.message.content,
-      tokenUsage: data.usage
-        ? { prompt: data.usage.prompt_tokens, completion: data.usage.completion_tokens }
-        : undefined,
-    };
-  }
-
-  private async fetchGeminiCompletion(request: LLMRequest): Promise<LLMResponse> {
-    const url = `${this.config.baseUrl}/models/${this.config.model}:generateContent?key=${this.config.apiKey}`;
-
-    const systemMessages = request.messages.filter((m) => m.role === "system");
-    const nonSystemMessages = request.messages.filter((m) => m.role !== "system");
-
-    const contents = nonSystemMessages.map((m) => ({
-      role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.content }],
-    }));
-
-    const body: Record<string, unknown> = {
-      contents,
-      generationConfig: {
-        temperature: request.temperature ?? 0.8,
-        maxOutputTokens: request.max_tokens ?? 300,
-      },
-    };
-
-    if (systemMessages.length > 0) {
-      body.systemInstruction = {
-        parts: [{ text: systemMessages.map((m) => m.content).join("\n\n") }],
-      };
-    }
-
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-    } catch (error) {
-      throw new LLMAPIError(error instanceof Error ? error.message : String(error), { retryable: true });
-    }
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      const msg = `Gemini API error ${response.status}: ${text.slice(0, 200)}`;
-      const lower = text.toLowerCase();
-      const isRateLimit = response.status === 429 || lower.includes("rate") || lower.includes("quota");
-      const retryable = isRateLimit || response.status >= 500;
-      throw new LLMAPIError(msg, { status: response.status, retryable, isRateLimit });
-    }
-
-    const data = await response.json();
-    const candidate = data.candidates?.[0];
-    const content = candidate?.content?.parts?.[0]?.text;
-    if (!content) {
-      throw new LLMAPIError("Empty Gemini response", { retryable: false });
-    }
-
-    return {
-      content,
-      tokenUsage: data.usageMetadata
-        ? { prompt: data.usageMetadata.promptTokenCount ?? 0, completion: data.usageMetadata.candidatesTokenCount ?? 0 }
-        : undefined,
+      content: data.content,
+      tokenUsage: data.tokenUsage,
     };
   }
 }

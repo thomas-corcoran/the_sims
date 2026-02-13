@@ -30,6 +30,9 @@ export interface LLMDecision {
   targetSimId?: string;
   message?: string;
   thought: string;
+  durationMs?: number;
+  mood?: string;
+  moodReason?: string;
 }
 
 export type MemoryType = "action" | "conversation" | "relationship" | "event";
@@ -74,31 +77,14 @@ export type AIBrainFn = (simId: string) => Promise<LLMDecision | null>;
 export const DEFAULT_AI_CONFIG: AIConfig = {
   apiKey: "",
   provider: "gemini",
-  model: "gemini-2.5-flash",
-  baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+  model: "gemini-2.5-flash-lite",
+  baseUrl: "",  // empty = auto-detect backend
   maxConcurrent: 2,
   requestDelayMs: 500,
   thinkIntervalMultiplier: 1,
 };
 
-export const PROVIDER_PRESETS: Record<string, { baseUrl: string; models: string[] }> = {
-  openai: {
-    baseUrl: "https://api.openai.com/v1",
-    models: ["gpt-4o-mini", "gpt-4o", "gpt-4-turbo"],
-  },
-  openrouter: {
-    baseUrl: "https://openrouter.ai/api/v1",
-    models: ["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet", "meta-llama/llama-3-70b-instruct"],
-  },
-  gemini: {
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    models: ["gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-pro"],
-  },
-  local: {
-    baseUrl: "http://localhost:1234/v1",
-    models: ["local-model"],
-  },
-};
+export const PROVIDER_PRESETS: Record<string, { baseUrl: string; models: string[] }> = {};
 
 export const MEMORY_LIMIT = 30;
 export const MEMORY_RECENT_DETAILED = 24;
