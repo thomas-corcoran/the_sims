@@ -149,7 +149,7 @@ export class DashboardController {
     const taskLabel = sim.brain.task ? `${sim.brain.task.kind} (${sim.brain.task.stage})` : "idle";
 
     const llmBadge = sim.brain.aiMode === "llm"
-      ? ` | <span class="llm-badge llm-${sim.brain.llmStatus}">${sim.brain.llmStatus === "thinking" ? "🧠 thinking..." : sim.brain.llmStatus === "error" ? "⚠️ error" : "🤖 LLM"}</span>`
+      ? ` | <span class="llm-badge llm-${sim.brain.llmStatus}">${sim.brain.llmStatus === "thinking" ? "thinking..." : sim.brain.llmStatus === "error" ? "error" : "LLM"}</span>`
       : "";
 
     const needs = NEEDS.map((need) => {
@@ -216,37 +216,42 @@ export class DashboardController {
     const configured = this.aiService.isConfigured();
     const mode = this.currentAIMode;
 
-    let statusText = `Mode: <strong>${mode.toUpperCase()}</strong>`;
-    if (mode === "llm") {
-      const health = this.aiService.getHealth();
-      const coolingSims = this.llmBrain
-        ? state.sims
-          .map((sim) => ({ name: sim.name, remaining: this.llmBrain?.getCooldownRemainingMs(sim.id) ?? 0 }))
-          .filter((s) => s.remaining > 0)
-        : [];
-
-      statusText += ` | API: ${configured ? "✅" : "❌"}`;
-      statusText += ` | Req: ${this.aiService.totalRequests} (err: ${this.aiService.totalErrors})`;
-
-      if (health.pausedUntilMs > 0) {
-        const sec = Math.ceil(health.pausedUntilMs / 1000);
-        statusText += ` | ⚠️ Rate limited (breaker L${health.breakerLevel})`; 
-        statusText += ` | resumes in ${sec}s`; 
-        statusText += " | classic fallback active";
-      } else if (health.degraded) {
-        statusText += " | ⚠️ provider degraded (global throttle active)";
-      }
-
-      if (coolingSims.length > 0) {
-        const labels = coolingSims.slice(0, 2).map((s) => `${s.name} ${Math.ceil(s.remaining / 1000)}s`).join(", ");
-        statusText += ` | ⏳ cooldown: ${labels}`;
-      }
-
-      if (thinkingSims.length > 0) {
-        statusText += ` | 🧠 ${thinkingSims.join(", ")}`;
-      }
+    if (mode !== "llm") {
+      this.aiStatus.innerHTML = `Mode: <strong>CLASSIC</strong> <span class="ai-pill">LLM disabled</span>`;
+      return;
     }
-    this.aiStatus.innerHTML = statusText;
+
+    const health = this.aiService.getHealth();
+    const coolingSims = this.llmBrain
+      ? state.sims
+        .map((sim) => ({ name: sim.name, remaining: this.llmBrain?.getCooldownRemainingMs(sim.id) ?? 0 }))
+        .filter((s) => s.remaining > 0)
+      : [];
+
+    const rows: string[] = [];
+    rows.push(`<div><strong>Mode:</strong> LLM ${configured ? '<span class="ai-pill ok">API connected</span>' : '<span class="ai-pill bad">No API key</span>'}</div>`);
+    rows.push(`<div><strong>Usage:</strong> ${this.aiService.totalRequests} req · ${this.aiService.totalErrors} err</div>`);
+
+    if (health.pausedUntilMs > 0) {
+      const sec = Math.ceil(health.pausedUntilMs / 1000);
+      rows.push(`<div><strong>Status:</strong> <span class="ai-pill warn">Rate limited · breaker L${health.breakerLevel}</span> resumes in ${sec}s</div>`);
+      rows.push("<div><strong>Fallback:</strong> classic behavior active</div>");
+    } else if (health.degraded) {
+      rows.push('<div><strong>Status:</strong> <span class="ai-pill warn">Provider degraded</span> global throttle active</div>');
+    } else {
+      rows.push('<div><strong>Status:</strong> <span class="ai-pill ok">Healthy</span></div>');
+    }
+
+    if (coolingSims.length > 0) {
+      const labels = coolingSims.slice(0, 2).map((s) => `${s.name} ${Math.ceil(s.remaining / 1000)}s`).join(", ");
+      rows.push(`<div><strong>Cooldowns:</strong> ${labels}</div>`);
+    }
+
+    if (thinkingSims.length > 0) {
+      rows.push(`<div><strong>Thinking:</strong> ${thinkingSims.join(", ")}</div>`);
+    }
+
+    this.aiStatus.innerHTML = rows.join("");
   }
 
   private syncAIConfigUI(): void {
