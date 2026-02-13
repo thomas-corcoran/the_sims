@@ -263,11 +263,11 @@ export class WorldScene extends Phaser.Scene {
       .setStrokeStyle(1, 0xfff1d8, 0.3).setOrigin(0, 0);
     const bubbleText = this.add.text(0, 0, "", {
       fontFamily: "Avenir Next, Trebuchet MS, sans-serif",
-      fontSize: "10px",
+      fontSize: "9px",
       fontStyle: "600",
       color: "#fff4df",
-      wordWrap: { width: 200 },
-    }).setOrigin(0, 0).setResolution(2);
+      wordWrap: { width: 280 },
+    }).setOrigin(0, 0);
     this.thoughtBubble = this.add.container(0, 0, [bubbleRect, bubbleText]).setDepth(73).setVisible(false);
 
   }
@@ -340,32 +340,38 @@ export class WorldScene extends Phaser.Scene {
     const text = bubble.list[1] as Phaser.GameObjects.Text;
 
     const fullThought = (selected.brain.thought ?? "").replace(/\s+/g, " ").trim() || "...";
-    const compactLimit = 38;
-    const compactThought = fullThought.length > compactLimit
-      ? `${fullThought.slice(0, compactLimit - 1)}…`
-      : fullThought;
+    const normalizedThought = fullThought.replace(/^\[[^\]]+\]\s*/, "");
+    const compactLimit = 28;
+    const compactThought = normalizedThought.length > compactLimit
+      ? `${normalizedThought.slice(0, compactLimit - 1)}…`
+      : normalizedThought;
 
-    const content = `💭 ${compactThought}${fullThought.length > compactThought.length ? "  (click)" : ""}`;
+    // Avoid emoji glyph sizing issues across browsers; keep bubble text compact and stable.
+    const content = compactThought;
 
     text.setText(content);
-    text.setWordWrapWidth(220);
+    text.setWordWrapWidth(1000);
+    text.setCrop();
 
-    const pad = 8;
-    const maxW = 250;
-    const maxH = 54;
-    const w = Math.min(maxW, Math.max(120, text.width + pad * 2 + 4));
-    const h = Math.min(maxH, text.height + pad * 2);
+    const padX = 7;
+    const padY = 4;
+    const maxW = 186;
+    const maxH = 30;
+    const bounds = text.getBounds();
+    const w = Math.min(maxW, Math.max(96, bounds.width + padX * 2));
+    const h = Math.min(maxH, Math.max(22, bounds.height + padY * 2));
 
     rect.setPosition(0, 0);
     rect.width = w;
     rect.height = h;
     rect.setDisplaySize(w, h);
-    rect.setFillStyle(0x0d1824, 0.84);
-    text.setPosition(pad, pad);
-    text.setCrop(0, 0, Math.max(0, w - pad * 2), Math.max(0, h - pad * 2));
+    rect.setFillStyle(0x0d1824, 0.9);
+
+    const textY = Math.max(padY, (h - bounds.height) / 2);
+    text.setPosition(padX, textY);
 
     const bx = Phaser.Math.Clamp(selected.x - w / 2, 4, this.engine.worldWidth - w - 4);
-    const by = Phaser.Math.Clamp(selected.y - selected.radius - h - 8, 4, this.engine.worldHeight - h - 4);
+    const by = Phaser.Math.Clamp(selected.y - selected.radius - h - 6, 4, this.engine.worldHeight - h - 4);
 
     bubble.setPosition(bx, by);
     bubble.setDepth(73);
