@@ -245,18 +245,13 @@ export class DashboardController {
       <div class="sim-info">
         <div class="sim-info-name">${sim.name} ${llmBadge}</div>
         <div class="sim-info-trait">${trait?.label ?? sim.traitId}${profile?.aspiration ? ` · 🎯 ${profile.aspiration}` : ""}</div>
-        <div class="sim-info-thought">"${sim.brain.thought}"</div>
         <div class="sim-info-row">
           <span class="sim-info-action">${taskLabel}</span>
           <button class="chat-btn-big" data-sim-id="${sim.id}" data-sim-name="${sim.name}">💬 Chat</button>
         </div>
-        <div class="sim-main-row">
-          <div class="sim-meta">
-            ${profile?.background ? `<div class="sim-meta-line"><strong>Background:</strong> ${profile.background}</div>` : ""}
-            ${profile?.personality ? `<div class="sim-meta-line"><strong>Personality:</strong> ${profile.personality}</div>` : ""}
-            <div class="sim-chip-row">${profileChips || "<div class='sim-chip'>No profile traits yet</div>"}</div>
-          </div>
-          <div class="activity-tray">
+                <div class="sim-main-row compact">
+          <div class="sim-chip-row">${profileChips}</div>
+          <div class="activity-tray compact">
             <div class="activity-header">Activity Feed</div>
             <div class="activity-scroll">${activityHtml}</div>
           </div>

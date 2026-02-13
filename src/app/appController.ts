@@ -130,6 +130,7 @@ export class AppController {
     this.simChat = new SimChatService(this.aiService, this.llmBrain);
     this.creator = new CreatorService();
     this.bindChat();
+    this.bindThoughtModal();
     this.bindObjectMenu();
     this.bindCreatorStudio();
 
@@ -220,6 +221,33 @@ export class AppController {
     messagesEl?.appendChild(el);
     messagesEl?.scrollTo({ top: messagesEl.scrollHeight, behavior: "smooth" });
     return el;
+  }
+
+  private bindThoughtModal(): void {
+    const modal = document.getElementById("thought-modal");
+    const backdrop = document.querySelector("#thought-modal .thought-modal-backdrop");
+    const closeBtn = document.getElementById("thought-modal-close");
+    const titleEl = document.getElementById("thought-modal-title");
+    const bodyEl = document.getElementById("thought-modal-body");
+
+    if (!modal || !titleEl || !bodyEl) return;
+
+    const close = () => modal.classList.add("hidden");
+    closeBtn?.addEventListener("click", close);
+    backdrop?.addEventListener("click", close);
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") close();
+    });
+
+    window.addEventListener("sim-thought-open", (event: Event) => {
+      const detail = (event as CustomEvent<{ simName?: string; thought?: string }>).detail;
+      if (!detail) return;
+
+      titleEl.textContent = `${detail.simName ?? "Sim"}'s Full Thought`;
+      bodyEl.textContent = detail.thought?.trim() || "...";
+      modal.classList.remove("hidden");
+    });
   }
 
   private bindObjectMenu(): void {

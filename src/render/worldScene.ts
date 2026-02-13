@@ -30,6 +30,7 @@ export class WorldScene extends Phaser.Scene {
   private backgroundLayer?: Phaser.GameObjects.Container;
   private pauseBanner?: Phaser.GameObjects.Container;
   private thoughtBubble?: Phaser.GameObjects.Container;
+  private thoughtBubbleBounds: { x: number; y: number; w: number; h: number } | null = null;
   private conversationSystem: ConversationSystem | null = null;
   private objectLabels = new Map<string, Phaser.GameObjects.Text>();
   /** Track last speech text per sim to avoid re-rendering */
@@ -51,6 +52,10 @@ export class WorldScene extends Phaser.Scene {
     this.createOverlays();
 
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
+      if (this.openThoughtModalFromPointer(pointer)) {
+        this.refreshFromState();
+        return;
+      }
       this.engine.selectSimAt({ x: pointer.worldX, y: pointer.worldY });
       this.refreshFromState();
     });
@@ -264,6 +269,7 @@ export class WorldScene extends Phaser.Scene {
       wordWrap: { width: 200 },
     }).setOrigin(0, 0).setResolution(2);
     this.thoughtBubble = this.add.container(0, 0, [bubbleRect, bubbleText]).setDepth(73).setVisible(false);
+
   }
 
   // ─── Sync methods ────────────────────────────────────────
@@ -302,6 +308,23 @@ export class WorldScene extends Phaser.Scene {
     this.syncThoughtBubble(state);
   }
 
+  private openThoughtModalFromPointer(pointer: Phaser.Input.Pointer): boolean {
+    const state = this.engine.getState();
+    const selected = state.sims.find((sim) => sim.id === state.selectedSimId);
+    const bounds = this.thoughtBubbleBounds;
+    if (!selected || !bounds) return false;
+
+    const x = pointer.worldX;
+    const y = pointer.worldY;
+    const inside = x >= bounds.x && x <= bounds.x + bounds.w && y >= bounds.y && y <= bounds.y + bounds.h;
+    if (!inside) return false;
+
+    window.dispatchEvent(new CustomEvent("sim-thought-open", {
+      detail: { simName: selected.name, thought: selected.brain.thought ?? "" },
+    }));
+    return true;
+  }
+
   private syncThoughtBubble(state: ReturnType<SimulationEngine["getState"]>): void {
     const bubble = this.thoughtBubble;
     if (!bubble) return;
@@ -309,29 +332,47 @@ export class WorldScene extends Phaser.Scene {
     const selected = state.sims.find((sim) => sim.id === state.selectedSimId);
     if (!selected || state.mode === "menu") {
       bubble.setVisible(false);
+      this.thoughtBubbleBounds = null;
       return;
     }
 
     const rect = bubble.list[0] as Phaser.GameObjects.Rectangle;
     const text = bubble.list[1] as Phaser.GameObjects.Text;
-    const content = `💭 ${selected.brain.thought}`;
+
+    const fullThought = (selected.brain.thought ?? "").replace(/\s+/g, " ").trim() || "...";
+    const compactLimit = 38;
+    const compactThought = fullThought.length > compactLimit
+      ? `${fullThought.slice(0, compactLimit - 1)}…`
+      : fullThought;
+
+    const content = `💭 ${compactThought}${fullThought.length > compactThought.length ? "  (click)" : ""}`;
+
     text.setText(content);
-    text.setWordWrapWidth(200);
+    text.setWordWrapWidth(220);
 
     const pad = 8;
-    const w = Math.min(240, text.width + pad * 2 + 4);
-    const h = text.height + pad * 2;
+    const maxW = 250;
+    const maxH = 54;
+    const w = Math.min(maxW, Math.max(120, text.width + pad * 2 + 4));
+    const h = Math.min(maxH, text.height + pad * 2);
+
     rect.setPosition(0, 0);
     rect.width = w;
     rect.height = h;
     rect.setDisplaySize(w, h);
+    rect.setFillStyle(0x0d1824, 0.84);
     text.setPosition(pad, pad);
+    text.setCrop(0, 0, Math.max(0, w - pad * 2), Math.max(0, h - pad * 2));
 
     const bx = Phaser.Math.Clamp(selected.x - w / 2, 4, this.engine.worldWidth - w - 4);
     const by = Phaser.Math.Clamp(selected.y - selected.radius - h - 8, 4, this.engine.worldHeight - h - 4);
+
     bubble.setPosition(bx, by);
+    bubble.setDepth(73);
     bubble.setVisible(true);
+    this.thoughtBubbleBounds = { x: bx, y: by, w, h };
   }
+
   // ─── Speech Bubbles ──────────────────────────────────────
   private syncSpeechBubbles(state: ReturnType<SimulationEngine["getState"]>): void {
     if (!this.conversationSystem) return;
