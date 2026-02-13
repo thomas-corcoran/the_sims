@@ -49,11 +49,16 @@ body{font-family:"Avenir Next","Trebuchet MS",sans-serif;background:#0a0e14;colo
 .need-col-fill{width:100%;position:relative;top:100%;transform:translateY(-100%)}
 .need-col-label{font-size:.52rem;color:var(--hud-text-dim);text-transform:uppercase}
 .sim-info{min-width:0;flex:1;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-start}
-.sim-info-name{font-weight:700;font-size:.86rem;line-height:1.1}
+.sim-info-name{font-weight:600;font-size:.72rem;line-height:1.05;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.llm-badge{font-size:.52rem;line-height:1;background:rgba(71,96,124,.45);border:1px solid rgba(166,191,221,.35);color:#d7e6f7;border-radius:999px;padding:2px 5px;flex:0 0 auto}
+.llm-thinking{background:rgba(218,136,73,.3);border-color:rgba(239,127,68,.55);color:#ffe5c6}
+.llm-error{background:rgba(180,65,86,.32);border-color:rgba(220,106,126,.55);color:#ffd3dc}
+.llm-idle{background:rgba(70,120,95,.32);border-color:rgba(117,188,151,.45);color:#dbf7e8}
 .sim-info-trait{font-size:.68rem;color:var(--hud-text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sim-info-thought{font-size:.68rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#d4dce8;margin-top:2px}
 .sim-info-row{display:flex;gap:8px;align-items:center;margin-top:1px}
-.sim-info-action{font-size:.74rem;color:var(--hud-text-dim)}
+.sim-info-action{font-size:.66rem;color:var(--hud-text-dim)}
 .chat-btn-big{border:1px solid rgba(255,255,255,.25);background:#27384a;color:#fff;border-radius:8px;padding:4px 8px;font-size:.72rem;cursor:pointer}
 
 .sim-main-row{display:grid;grid-template-columns:minmax(0,170px) minmax(0,1fr);gap:8px;margin-top:1px;align-items:stretch;min-width:0;flex:1;min-height:0}
